@@ -4,6 +4,10 @@
 
 > 用途：统一的 GRID 数据处理与可视化流水线（pipeline）工程，涵盖载荷处理、快速质检（quicklook）、与部署说明。
 
+## 测试数据下载链接
+
+https://cloud.tsinghua.edu.cn/library/7b1e2b2f-19d6-4c46-8c77-e7410e228f64/GRID_pipeline/
+
 ---
 
 ## 项目目录结构
