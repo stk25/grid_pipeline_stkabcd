@@ -1,0 +1,10 @@
+# Examples
+
+add_executable(basic_workflow basic_workflow.cpp)
+target_link_libraries(basic_workflow grid_pipeline)
+
+add_executable(pipeline_parallelism pipeline_parallelism.cpp)
+target_link_libraries(pipeline_parallelism grid_pipeline)
+
+add_executable(data_processing data_processing.cpp)
+target_link_libraries(data_processing grid_pipeline)
