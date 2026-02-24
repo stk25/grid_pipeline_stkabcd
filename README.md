@@ -49,29 +49,6 @@ A dataflow-based programming framework for scientific data processing with high-
 └── grid_pre_pipline/           # Documentation and legacy code
 ```
 
-### Quick Start (C++)
-
-```cpp
-#include <grid_pipeline.hpp>
-using namespace grid::pipeline;
-
-// Create a workflow
-Workflow workflow("my-workflow");
-
-// Add nodes
-workflow.addNode(std::make_shared<LoadNode>("input", "file"));
-workflow.addNode(std::make_shared<ProcessNode>("process", my_transform_func));
-workflow.addNode(std::make_shared<ExportNode>("output", "file"));
-
-// Connect nodes
-workflow.connect("input", "process", EdgeMode::STREAM);
-workflow.connect("process", "output", EdgeMode::STREAM);
-
-// Execute with pipeline parallelism
-PipelineExecutor executor(10000, 4);  // chunk_size, max_in_flight
-auto result = executor.execute(workflow, input_data);
-```
-
 ### Quick Start (Python)
 
 ```python
@@ -109,8 +86,12 @@ print(f"Processed {result.total_processed} items in {result.duration_seconds}s")
 
 ```bash
 # Clone the repository
-git clone https://github.com/yuyangJin/grid_science.git
-cd grid_science
+git clone https://git.grid.science:30443/grid/grid-pipeline.git --recursive
+cd grid-pipeline
+
+# Check dependencies
+ls third_party/pybind11/
+# It should not be empty
 
 # Install using pip
 pip install .
@@ -120,38 +101,11 @@ pip install -e .
 
 # Install with visualization support (optional)
 pip install '.[visualization]'
+
+# Run the prepipeline
+python3 ./examples/dataflow_prepipeline/pipeline.py --input /path/to/200354914_JL1PT02A03_20250303005526_tiange.dat --output /path/to/output/directory/
+
 ```
-
-#### Manual CMake Build
-
-```bash
-# Initialize submodules (pybind11)
-git submodule update --init --recursive
-
-# Create build directory
-mkdir build && cd build
-
-# Configure (with Python bindings)
-cmake .. -DBUILD_PYTHON=ON
-
-# Build
-cmake --build .
-
-# Run C++ tests
-ctest --verbose
-
-# Run Python tests (from build directory)
-cd ..
-python -m pytest python/tests/ -v
-```
-
-### CMake Options
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `BUILD_TESTS` | ON | Build C++ unit tests |
-| `BUILD_EXAMPLES` | ON | Build C++ example programs |
-| `BUILD_PYTHON` | ON | Build Python bindings |
 
 ### Documentation
 
