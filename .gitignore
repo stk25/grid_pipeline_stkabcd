@@ -46,4 +46,5 @@ _codeql_detected_source_root
 
 # Data files
 *.npy
+!G02_output_bound_v03.npy
 *.dat
