@@ -446,3 +446,347 @@ class GRID11BDetectorNew:
             energies[valid] = adc_calibrated[valid]
             return energies
         return self.energy_calibrator.calibrate(adc_calibrated, channels)
+
+
+# ============================================================================
+# GRID-09 Detector — Pattern-API Implementation
+# ============================================================================
+
+class GRID09DetectorNew:
+    """GRID-09 detector implementation for the pattern-API pre-pipeline.
+
+    Differences vs GRID-11B:
+    - No LVDS/application-layer unpacking stage is required.
+    - Scientific and housekeeping packets are interleaved directly in raw data.
+    - Event packet layout differs (event-1 has extra UTC/PPS fields).
+    """
+
+    def __init__(self):
+        self.detector_name = 'GRID-09'
+        self.short_name = '09'
+        self.source_pattern = 'onorbit_*'
+        self.gagg_channels = [0, 1, 2, 3]
+        self.output_path = './output'
+
+        # 20 MHz is used by GRID-09 for us-count based time reconstruction.
+        self.crystal_freq = 2.0e7
+
+        # ── Protocol Parsers (Stage 1) ──────────────────────────────────
+
+        # Science packet: 512 bytes total (header+payload+tail+crc16)
+        self.tte_parser = ProtocolParser(
+            frame_pattern=b'\xAA\xBB\xCC.{504}\xDD\xEE\xFF.{2}',
+            frame_size=512,
+            header_spec={
+                'utc': {'offset': 14, 'size': 4, 'endian': 'big'},
+                'us_count0': {'offset': 4, 'size': 8, 'endian': 'big'},
+            },
+            crc={
+                'func': crc16_xmodem_nd,
+                'data_range': (0, 510),
+                'stored_offset': 510,
+                'stored_size': 2,
+            },
+            filters=[lambda h: h['utc'] != 0],
+        )
+
+        # Housekeeping packet: 498 bytes (header+payload+tail+crc16)
+        self.hk_parser = ProtocolParser(
+            frame_pattern=b'\x12\x34\x56.{490}\x78\x9A\xBC.{2}',
+            frame_size=498,
+            header_spec={
+                'utc': {'offset': 3, 'size': 4, 'endian': 'big'},
+            },
+            crc={
+                'func': crc16_xmodem_nd,
+                'data_range': (0, 496),
+                'stored_offset': 496,
+                'stored_size': 2,
+            },
+            filters=[lambda h: h['utc'] != 0],
+        )
+
+        # ── Packet Decoders (Stage 2) ───────────────────────────────────
+
+        # Event #1 has a dedicated layout in each packet.
+        self.event_first_decoder = PacketDecoder(field_spec=[
+            {'name': 'UTC_PKT',   'offset': 14, 'dtype': 'uint32_be'},
+            {'name': 'PPS_REF',   'offset': 18, 'dtype': 'uint64_be'},
+            {'name': 'USC0',      'offset': 4,  'dtype': 'uint64_be'},
+            {'name': 'CHANNEL0',  'offset': 3,  'dtype': 'uint8'},
+            {'name': 'ADC0',      'offset': 12, 'dtype': 'uint16_be'},
+        ])
+
+        # Events #2-#44 share a repeated 11-byte structure.
+        self.event_tail_decoder = PacketDecoder(field_spec=[
+            {'name': 'CHANNEL_TAIL', 'offset': 0, 'dtype': 'uint8',
+             'scope': 'event', 'event_offset': 26, 'event_stride': 11,
+             'event_count': 43},
+            {'name': 'USC_TAIL',     'offset': 1, 'dtype': 'uint64_be',
+             'scope': 'event', 'event_offset': 26, 'event_stride': 11,
+             'event_count': 43},
+            {'name': 'ADC_TAIL',     'offset': 9, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 26, 'event_stride': 11,
+             'event_count': 43},
+        ])
+
+        # Housekeeping packet has 7 repeated sub-packets, each 70 bytes.
+        self.hk_decoder = PacketDecoder(field_spec=[
+            {'name': 'UTC', 'offset': 0, 'dtype': 'uint32_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'PPS', 'offset': 4, 'dtype': 'uint64_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'USC', 'offset': 12, 'dtype': 'uint64_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+
+            {'name': 'SIPM_TEMP0_RAW', 'offset': 20, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'SIPM_TEMP1_RAW', 'offset': 22, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'SIPM_TEMP2_RAW', 'offset': 24, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'SIPM_TEMP3_RAW', 'offset': 26, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+
+            {'name': 'ADC_TEMP0_RAW', 'offset': 28, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'ADC_TEMP1_RAW', 'offset': 30, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'ADC_TEMP2_RAW', 'offset': 32, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'ADC_TEMP3_RAW', 'offset': 34, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+
+            {'name': 'VMON0', 'offset': 36, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'VMON1', 'offset': 38, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'VMON2', 'offset': 40, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'VMON3', 'offset': 42, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+
+            {'name': 'IMON0', 'offset': 44, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'IMON1', 'offset': 46, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'IMON2', 'offset': 48, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'IMON3', 'offset': 50, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+
+            {'name': 'MCU_TEMP', 'offset': 52, 'dtype': 'uint16_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'UTC_PPS', 'offset': 54, 'dtype': 'uint64_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+            {'name': 'PPS_USC', 'offset': 62, 'dtype': 'uint64_be',
+             'scope': 'event', 'event_offset': 3, 'event_stride': 70,
+             'event_count': 7},
+        ])
+
+        # ── Calibrators (Stage 3) ──────────────────────────────────────
+
+        self.adc_calibrator = Calibrator(
+            func='identity_with_mask',
+            coefficients={0: 'passthrough', 1: 'passthrough',
+                          2: 'passthrough', 3: 'passthrough'},
+            channel_field='CHANNEL',
+        )
+        self.energy_calibrator = None
+
+    # ================================================================
+    # Stage 1 — Packet Extraction
+    # ================================================================
+
+    def find_and_unpack_lvds_packets(self, data_lvds: bytes) -> bytes:
+        """GRID-09 has no LVDS envelope in this pipeline input."""
+        return data_lvds
+
+    def find_and_unpack_app_packets(self, data_app: bytes) -> dict:
+        """GRID-09 has no app-layer envelope; SCI/HK are interleaved in raw data."""
+        return {'hk': data_app, 'sci': data_app}
+
+    def find_and_classify_tte_frames(self, data_sci: bytes, valid_frame_data: dict):
+        """Find GRID-09 science packets (mapped to EVENTS)."""
+        results = self.tte_parser.parse_batch(data_sci)
+        if not results:
+            valid_frame_data['EVENTS'] = [[], [], [], 512]
+            return
+
+        utcs = [r['headers']['utc'] for r in results]
+        timestamps = [r['headers']['us_count0'] for r in results]
+        packets = [r['frame'] for r in results]
+        valid_frame_data['EVENTS'] = [utcs, timestamps, packets, 512]
+
+    def find_and_classify_spec_frames(self, data_sci: bytes, valid_frame_data: dict):
+        """GRID-09 spectra/high-flux packets are excluded in current scope."""
+        return
+
+    def find_and_handle_hk_frames(self, data_hk: bytes, valid_frame_data: dict):
+        """Find GRID-09 housekeeping packets."""
+        results = self.hk_parser.parse_batch(data_hk)
+        if not results:
+            valid_frame_data['HOUSEKEEPING'] = [[], [], [], 498]
+            return
+
+        utcs = [r['headers']['utc'] for r in results]
+        packets = [r['frame'] for r in results]
+        valid_frame_data['HOUSEKEEPING'] = [utcs, [], packets, 498]
+
+    def extract_packets(self, filename: str) -> dict:
+        """Full GRID-09 extraction pipeline (SCI/HK only)."""
+        raw_data = BulkIO.read(filename, fmt='binary')
+        valid_frame_data = {}
+        self.find_and_classify_tte_frames(raw_data, valid_frame_data)
+        self.find_and_classify_spec_frames(raw_data, valid_frame_data)
+        self.find_and_handle_hk_frames(raw_data, valid_frame_data)
+        return valid_frame_data
+
+    # ================================================================
+    # Stage 2 — Packet Decoding
+    # ================================================================
+
+    @staticmethod
+    def _decode_signed12(raw_values: np.ndarray) -> np.ndarray:
+        """Decode 12-bit two's-complement values stored in uint16 containers."""
+        v = np.asarray(raw_values, dtype=np.uint16) & 0x0FFF
+        signed = v.astype(np.int32)
+        neg = signed >= 0x800
+        signed[neg] -= 0x1000
+        return signed.astype(np.int16)
+
+    def unpack_packets(self, packet_type: str, raw_packets) -> dict:
+        if packet_type == 'EVENTS':
+            return self._unpack_events(raw_packets)
+        if packet_type == 'HOUSEKEEPING':
+            return self._unpack_hk(raw_packets)
+        if packet_type == 'SPECTRA':
+            return {}
+        raise ValueError(f"Unknown packet type: {packet_type}")
+
+    def _unpack_events(self, raw_packets) -> dict:
+        first = self.event_first_decoder.decode(raw_packets)
+        tail = self.event_tail_decoder.decode(raw_packets)
+
+        n_pkts = len(first['UTC_PKT'])
+        if n_pkts == 0:
+            return {
+                'UTC': ['J', 's', np.array([], dtype=np.uint32)],
+                'TIMESTAMP_REF': ['K', '', np.array([], dtype=np.uint64)],
+                'TIMESTAMP_OFFSET': ['J', '', np.array([], dtype=np.uint32)],
+                'CHANNEL': ['I', '', np.array([], dtype=np.uint16)],
+                'ADC_VALUE': ['I', '', np.array([], dtype=np.uint16)],
+            }
+
+        ch = np.empty((n_pkts, 44), dtype=np.uint16)
+        usc = np.empty((n_pkts, 44), dtype=np.uint64)
+        adc = np.empty((n_pkts, 44), dtype=np.uint16)
+
+        ch[:, 0] = first['CHANNEL0'].astype(np.uint16)
+        usc[:, 0] = first['USC0'].astype(np.uint64)
+        adc[:, 0] = first['ADC0'].astype(np.uint16)
+
+        ch[:, 1:] = tail['CHANNEL_TAIL'].reshape(n_pkts, 43).astype(np.uint16)
+        usc[:, 1:] = tail['USC_TAIL'].reshape(n_pkts, 43).astype(np.uint64)
+        adc[:, 1:] = tail['ADC_TAIL'].reshape(n_pkts, 43).astype(np.uint16)
+
+        utc = np.repeat(first['UTC_PKT'][:, None], 44, axis=1).astype(np.uint32)
+        pps_ref = np.repeat(first['PPS_REF'][:, None], 44, axis=1).astype(np.uint64)
+
+        # Reconstruct sub-second offset from per-packet us-count baseline.
+        ts_offset = usc - usc[:, [0]]
+        ts_offset = np.clip(ts_offset, 0, np.iinfo(np.uint32).max).astype(np.uint32)
+
+        return {
+            'UTC': ['J', 's', utc.ravel()],
+            'TIMESTAMP_REF': ['K', '', pps_ref.ravel()],
+            'TIMESTAMP_OFFSET': ['J', '', ts_offset.ravel()],
+            'CHANNEL': ['I', '', ch.ravel()],
+            'ADC_VALUE': ['I', '', adc.ravel()],
+        }
+
+    def _unpack_hk(self, raw_packets) -> dict:
+        decoded = self.hk_decoder.decode(raw_packets)
+
+        sipm_temp0 = self._decode_signed12(decoded['SIPM_TEMP0_RAW'])
+        sipm_temp1 = self._decode_signed12(decoded['SIPM_TEMP1_RAW'])
+        sipm_temp2 = self._decode_signed12(decoded['SIPM_TEMP2_RAW'])
+        sipm_temp3 = self._decode_signed12(decoded['SIPM_TEMP3_RAW'])
+
+        adc_temp0 = self._decode_signed12(decoded['ADC_TEMP0_RAW'])
+        adc_temp1 = self._decode_signed12(decoded['ADC_TEMP1_RAW'])
+        adc_temp2 = self._decode_signed12(decoded['ADC_TEMP2_RAW'])
+        adc_temp3 = self._decode_signed12(decoded['ADC_TEMP3_RAW'])
+
+        return {
+            'UTC': ['J', 's', decoded['UTC'].astype(np.uint32)],
+            'PPS': ['K', '', decoded['PPS'].astype(np.uint64)],
+            'USC': ['K', '', decoded['USC'].astype(np.uint64)],
+            'SIPM_TEMP0': ['I', '0.0625C', sipm_temp0],
+            'SIPM_TEMP1': ['I', '0.0625C', sipm_temp1],
+            'SIPM_TEMP2': ['I', '0.0625C', sipm_temp2],
+            'SIPM_TEMP3': ['I', '0.0625C', sipm_temp3],
+            'ADC_TEMP0': ['I', '0.0625C', adc_temp0],
+            'ADC_TEMP1': ['I', '0.0625C', adc_temp1],
+            'ADC_TEMP2': ['I', '0.0625C', adc_temp2],
+            'ADC_TEMP3': ['I', '0.0625C', adc_temp3],
+            'VMON0': ['I', 'raw', decoded['VMON0'].astype(np.uint16)],
+            'VMON1': ['I', 'raw', decoded['VMON1'].astype(np.uint16)],
+            'VMON2': ['I', 'raw', decoded['VMON2'].astype(np.uint16)],
+            'VMON3': ['I', 'raw', decoded['VMON3'].astype(np.uint16)],
+            'IMON0': ['I', 'raw', decoded['IMON0'].astype(np.uint16)],
+            'IMON1': ['I', 'raw', decoded['IMON1'].astype(np.uint16)],
+            'IMON2': ['I', 'raw', decoded['IMON2'].astype(np.uint16)],
+            'IMON3': ['I', 'raw', decoded['IMON3'].astype(np.uint16)],
+            'MCU_TEMP': ['I', 'raw', decoded['MCU_TEMP'].astype(np.uint16)],
+            'UTC_PPS': ['K', '', decoded['UTC_PPS'].astype(np.uint64)],
+            'PPS_USC': ['K', '', decoded['PPS_USC'].astype(np.uint64)],
+        }
+
+    # ================================================================
+    # Stage 3 — Calibration
+    # ================================================================
+
+    def read_ec_coef(self, ec_coef_dir=None):
+        """Load GRID-09 energy coefficients if available; else fallback to identity."""
+        self.energy_calibrator = None
+
+    def calibrate_adc(self, adc_value, channel):
+        return float(adc_value)
+
+    def calibrate_adc_vectorized(self, adc_values, channels):
+        return self.adc_calibrator.calibrate(adc_values, channels)
+
+    def adc_to_energy(self, adc_calibrated, channel):
+        if self.energy_calibrator is None:
+            return float(adc_calibrated)
+        result = self.energy_calibrator.calibrate(
+            np.array([adc_calibrated]), np.array([channel])
+        )
+        return float(result[0])
+
+    def adc_to_energy_vectorized(self, adc_calibrated, channels):
+        if self.energy_calibrator is None:
+            return np.asarray(adc_calibrated, dtype=np.float64)
+        return self.energy_calibrator.calibrate(adc_calibrated, channels)

@@ -37,7 +37,7 @@ except ImportError:
     print("Warning: grid_pipeline module not available. Using mock implementation.")
     gp = None
 
-from detectors_new import GRID11BDetectorNew
+from detectors_new import GRID11BDetectorNew, GRID09DetectorNew
 from pattern_api import (
     BulkIO,
     ElementWise,
@@ -198,6 +198,8 @@ def create_detector(detector_type: str):
     """Factory function to create detector instances."""
     if detector_type == '11B':
         return GRID11BDetectorNew()
+    if detector_type in ('09', '09B', 'GRID09', 'GRID-09'):
+        return GRID09DetectorNew()
     raise ValueError(f"Unknown detector type: {detector_type}")
 
 
@@ -205,7 +207,7 @@ def create_detector(detector_type: str):
 # Pattern-API constants
 # ============================================================================
 
-CRYSTAL_FREQ = 99998665  # Crystal oscillator frequency (Hz)
+CRYSTAL_FREQ = 99998665  # Fallback crystal oscillator frequency (Hz)
 T_REF_ISOT = '2018-01-01T00:00:00.000'
 
 
@@ -245,6 +247,7 @@ class DataflowPipelineNew:
         self.workflow.configure(wf_config)
 
         detector = self.detector
+        crystal_freq = getattr(detector, 'crystal_freq', CRYSTAL_FREQ)
         output_path = self.config.output_path
         processed_log = self.config.processed_log
 
@@ -504,9 +507,9 @@ class DataflowPipelineNew:
 
         reconstructor_processed_log = self.config.get_reconstructor_log()
 
-        # ElementWise: utc_accurate = utc + timestamp_offset / crystal_freq
+        # Bind detector-specific oscillator frequency for time reconstruction.
         utc_refine_op = ElementWise(
-            func=lambda utc, ts_off: utc + ts_off / CRYSTAL_FREQ,
+            func=lambda utc, ts_off: utc + ts_off / crystal_freq,
             input_fields=['utcs', 'timestamp_offsets'],
             output_field='utc_accurate',
         )
