@@ -676,6 +676,27 @@ class GRID09DetectorNew:
         signed[neg] -= 0x1000
         return signed.astype(np.int16)
 
+    @staticmethod
+    def _convert_vmon_raw_to_volt_vectorized(vmon_raw: np.ndarray) -> np.ndarray:
+        """Convert VMON raw ADC values to monitor voltage (V)."""
+        vmon_raw = np.asarray(vmon_raw, dtype=np.float64)
+        return vmon_raw / 4096.0 * 3.3 * 11.0
+
+    @staticmethod
+    def _convert_imon_raw_to_microamp_vectorized(imon_raw: np.ndarray) -> np.ndarray:
+        """Convert IMON raw ADC values to leakage current (uA)."""
+        imon_raw = np.asarray(imon_raw, dtype=np.float64)
+        # ADC model gives mA-scale value; convert to uA for 11B-compatible unit.
+        return imon_raw / 4096.0 * 3.3 * 1000.0
+
+    @staticmethod
+    def _compute_sipm_bias_vectorized(vmon_v: np.ndarray, imon_uA: np.ndarray) -> np.ndarray:
+        """Compute SiPM working bias (V) from monitor voltage and leakage current."""
+        vmon_v = np.asarray(vmon_v, dtype=np.float64)
+        imon_uA = np.asarray(imon_uA, dtype=np.float64)
+        # Vdrop = I * R, with I converted from uA to A and R_series ~= 1.1 kOhm.
+        return vmon_v - (imon_uA * 1.0e-6) * 1.1e3
+
     def unpack_packets(self, packet_type: str, raw_packets) -> dict:
         if packet_type == 'EVENTS':
             return self._unpack_events(raw_packets)
@@ -739,6 +760,31 @@ class GRID09DetectorNew:
         adc_temp2 = self._decode_signed12(decoded['ADC_TEMP2_RAW'])
         adc_temp3 = self._decode_signed12(decoded['ADC_TEMP3_RAW'])
 
+        vmon0_raw = decoded['VMON0'].astype(np.uint16)
+        vmon1_raw = decoded['VMON1'].astype(np.uint16)
+        vmon2_raw = decoded['VMON2'].astype(np.uint16)
+        vmon3_raw = decoded['VMON3'].astype(np.uint16)
+
+        imon0_raw = decoded['IMON0'].astype(np.uint16)
+        imon1_raw = decoded['IMON1'].astype(np.uint16)
+        imon2_raw = decoded['IMON2'].astype(np.uint16)
+        imon3_raw = decoded['IMON3'].astype(np.uint16)
+
+        vbias_mon0_v = self._convert_vmon_raw_to_volt_vectorized(vmon0_raw)
+        vbias_mon1_v = self._convert_vmon_raw_to_volt_vectorized(vmon1_raw)
+        vbias_mon2_v = self._convert_vmon_raw_to_volt_vectorized(vmon2_raw)
+        vbias_mon3_v = self._convert_vmon_raw_to_volt_vectorized(vmon3_raw)
+
+        imon0_uA = self._convert_imon_raw_to_microamp_vectorized(imon0_raw)
+        imon1_uA = self._convert_imon_raw_to_microamp_vectorized(imon1_raw)
+        imon2_uA = self._convert_imon_raw_to_microamp_vectorized(imon2_raw)
+        imon3_uA = self._convert_imon_raw_to_microamp_vectorized(imon3_raw)
+
+        vmon0_v = self._compute_sipm_bias_vectorized(vbias_mon0_v, imon0_uA)
+        vmon1_v = self._compute_sipm_bias_vectorized(vbias_mon1_v, imon1_uA)
+        vmon2_v = self._compute_sipm_bias_vectorized(vbias_mon2_v, imon2_uA)
+        vmon3_v = self._compute_sipm_bias_vectorized(vbias_mon3_v, imon3_uA)
+
         return {
             'UTC': ['J', 's', decoded['UTC'].astype(np.uint32)],
             'PPS': ['K', '', decoded['PPS'].astype(np.uint64)],
@@ -751,14 +797,27 @@ class GRID09DetectorNew:
             'ADC_TEMP1': ['I', '0.0625C', adc_temp1],
             'ADC_TEMP2': ['I', '0.0625C', adc_temp2],
             'ADC_TEMP3': ['I', '0.0625C', adc_temp3],
-            'VMON0': ['I', 'raw', decoded['VMON0'].astype(np.uint16)],
-            'VMON1': ['I', 'raw', decoded['VMON1'].astype(np.uint16)],
-            'VMON2': ['I', 'raw', decoded['VMON2'].astype(np.uint16)],
-            'VMON3': ['I', 'raw', decoded['VMON3'].astype(np.uint16)],
-            'IMON0': ['I', 'raw', decoded['IMON0'].astype(np.uint16)],
-            'IMON1': ['I', 'raw', decoded['IMON1'].astype(np.uint16)],
-            'IMON2': ['I', 'raw', decoded['IMON2'].astype(np.uint16)],
-            'IMON3': ['I', 'raw', decoded['IMON3'].astype(np.uint16)],
+            'VMON0_RAW': ['I', 'raw', vmon0_raw],
+            'VMON1_RAW': ['I', 'raw', vmon1_raw],
+            'VMON2_RAW': ['I', 'raw', vmon2_raw],
+            'VMON3_RAW': ['I', 'raw', vmon3_raw],
+            'IMON0_RAW': ['I', 'raw', imon0_raw],
+            'IMON1_RAW': ['I', 'raw', imon1_raw],
+            'IMON2_RAW': ['I', 'raw', imon2_raw],
+            'IMON3_RAW': ['I', 'raw', imon3_raw],
+            # VMON is the SiPM working bias (after leak-current drop correction).
+            'VMON0': ['D', 'V', vmon0_v],
+            'VMON1': ['D', 'V', vmon1_v],
+            'VMON2': ['D', 'V', vmon2_v],
+            'VMON3': ['D', 'V', vmon3_v],
+            'IMON0': ['D', 'uA', imon0_uA],
+            'IMON1': ['D', 'uA', imon1_uA],
+            'IMON2': ['D', 'uA', imon2_uA],
+            'IMON3': ['D', 'uA', imon3_uA],
+            'VBIAS_MON0': ['D', 'V', vbias_mon0_v],
+            'VBIAS_MON1': ['D', 'V', vbias_mon1_v],
+            'VBIAS_MON2': ['D', 'V', vbias_mon2_v],
+            'VBIAS_MON3': ['D', 'V', vbias_mon3_v],
             'MCU_TEMP': ['I', 'raw', decoded['MCU_TEMP'].astype(np.uint16)],
             'UTC_PPS': ['K', '', decoded['UTC_PPS'].astype(np.uint64)],
             'PPS_USC': ['K', '', decoded['PPS_USC'].astype(np.uint64)],
