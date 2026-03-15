@@ -1,0 +1,14 @@
+digraph Workflow {
+  rankdir="LR";
+  dpi="300";
+  bgcolor="white";
+  fontname="Arial";
+  fontsize="12";
+  label="my-workflow";
+  labelloc="t";
+  "input" [label="input\n(LoadNode)", shape=box, style=filled, fillcolor="lightblue"];
+  "output" [label="output\n(ExportNode)", shape=box, style=filled, fillcolor="lightcoral"];
+  "transform" [label="transform\n(ProcessNode)", shape=ellipse, style=filled, fillcolor="lightgreen"];
+  "input" -> "transform" [style="dotted", label="STREAM"];
+  "transform" -> "output" [style="dotted", label="STREAM"];
+}

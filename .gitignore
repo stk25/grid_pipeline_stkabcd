@@ -47,3 +47,9 @@ _codeql_detected_source_root
 # Data files
 *.npy
 *.dat
+
+#venv
+venv/
+.env/
+env/
+.venv/
