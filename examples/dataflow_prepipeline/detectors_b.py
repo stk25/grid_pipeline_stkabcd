@@ -13,10 +13,11 @@ The result is the same end-to-end behaviour with a clear separation between
 (the pattern API backend).
 """
 
+from abc import ABC, abstractmethod
+
 import os
 import re
 import struct
-import json
 import numpy as np
 
 from pattern_api import (
@@ -24,7 +25,6 @@ from pattern_api import (
     PacketDecoder,
     Calibrator,
     BulkIO,
-    ElementWise,
 )
 
 # Re-use the low-level CRC / checksum helpers from the original module.
@@ -35,7 +35,7 @@ from detectors import crc16_xmodem_nd, checksum_11b
 # GRID-B Detector — Pattern-API Implementation
 # ============================================================================
 
-class GRIDBDetectorNew:
+class GRIDBDetectorNew(ABC):
     """GRID-B Detector re-implemented with pattern APIs.
 
     All frame parsing, packet decoding, and calibration operations are
@@ -338,6 +338,10 @@ class GRIDBDetectorNew:
             'SHORT_SPECTRA':    ['I', '',   decoded['SHORT_SPECTRA']],
         }
 
+    @abstractmethod
+    def _unpack_hk(self, raw_packets) -> dict:
+        raise NotImplementedError
+
     # ================================================================
     # Stage 3 — Calibration
     # ================================================================
@@ -350,20 +354,20 @@ class GRIDBDetectorNew:
                 'docs', '\u6e29\u5ea6\u504f\u538b\u6807\u5b9a\u6570\u636e', '03B'
             )
 
-        self.ec_low = {}
-        self.ec_high = {}
+        ec_low = {}
+        ec_high = {}
         for channel in range(4):
             filename = f'20230903214430_ec_coef_sci_ch{channel}.json'
             path = os.path.join(ec_coef_dir, filename)
             coef = BulkIO.read(path, fmt='json')
-            self.ec_low[channel] = coef['EC_low']
-            self.ec_high[channel] = coef['EC_high']
+            ec_low[channel] = coef['EC_low']
+            ec_high[channel] = coef['EC_high']
 
         # Build the piecewise-polynomial Calibrator
         coefficients = {
             ch: {
-                'low':  {'poly': self.ec_low[ch],  'threshold': 50.2},
-                'high': {'poly': self.ec_high[ch]},
+                'low':  {'poly': ec_low[ch],  'threshold': 50.2},
+                'high': {'poly': ec_high[ch]},
             }
             for ch in [0, 1, 2]
         }

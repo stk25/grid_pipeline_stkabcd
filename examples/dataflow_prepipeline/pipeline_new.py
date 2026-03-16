@@ -24,18 +24,12 @@ import os
 import sys
 import glob
 import argparse
-import time
-from typing import Dict, List, Any
 
 import numpy as np
 from astropy.io import fits
 from astropy.time import Time
 
-try:
-    import grid_pipeline as gp
-except ImportError:
-    print("Warning: grid_pipeline module not available. Using mock implementation.")
-    gp = None
+import grid_pipeline as gp
 
 from detector_10b import GRID10BDetectorNew
 from detector_11b import GRID11BDetectorNew
@@ -85,7 +79,7 @@ class PipelineConfig:
 # Utility Functions (re-used from pipeline.py)
 # ============================================================================
 
-def find_unprocessed_files(path_pattern: str, processed_log: str) -> List[str]:
+def find_unprocessed_files(path_pattern: str, processed_log: str) -> list[str]:
     """Find files matching pattern that haven't been processed yet."""
     processed_files = []
     if os.path.exists(processed_log):
@@ -233,15 +227,16 @@ class DataflowPipelineNew:
 
     def build_workflow(self):
         """Build the merged dataflow workflow."""
-        return self._build_merged_workflow()
+        if self.config.detector_type == '10B':
+            return self._build_merged_workflow_10b()
+        if self.config.detector_type == '11B':
+            return self._build_merged_workflow_11b()
+        raise ValueError(f"Unknown detector type: {self.config.detector_type}")
 
-    def _build_merged_workflow(self):
-        if gp is None:
-            raise RuntimeError(
-                "grid_pipeline module not available. Cannot build workflow.\n"
-                "Please build and install the grid_pipeline C++ extension."
-            )
+    def _build_merged_workflow_10b(self):
+        raise NotImplementedError
 
+    def _build_merged_workflow_11b(self):
         self.workflow = gp.Workflow("grid-prepipeline-merged-new")
         wf_config = gp.WorkflowConfig()
         wf_config.execution_mode = "sequential"
