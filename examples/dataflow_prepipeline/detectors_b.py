@@ -54,6 +54,11 @@ class GRIDBDetectorNew:
         self.gagg_channels = gagg_channels
         self.output_path = output_path
 
+        # 11B 相较于 10B 改变的部分
+        timestamp_bytes = 8
+        if short_name == '11B':
+            timestamp_bytes = 4
+
         # ── Protocol Parsers (Stage 1) ──────────────────────────────────
 
         # LVDS parser
@@ -97,7 +102,7 @@ class GRIDBDetectorNew:
             frame_size=528,
             header_spec={
                 'utc':       {'offset': 4,  'size': 4, 'endian': 'big'},
-                'timestamp': {'offset': 28, 'size': 4, 'endian': 'big'},
+                'timestamp': {'offset': 28, 'size': timestamp_bytes, 'endian': 'big'},
             },
             crc={
                 'func': crc16_xmodem_nd,
@@ -118,7 +123,7 @@ class GRIDBDetectorNew:
             frame_size=528,
             header_spec={
                 'utc':       {'offset': 4,  'size': 4, 'endian': 'big'},
-                'timestamp': {'offset': 28, 'size': 4, 'endian': 'big'},
+                'timestamp': {'offset': 28, 'size': timestamp_bytes, 'endian': 'big'},
             },
             crc={
                 'func': crc16_xmodem_nd,
@@ -159,13 +164,13 @@ class GRIDBDetectorNew:
              'scope': 'header'},
             {'name': 'CHANNEL',          'offset': 20, 'dtype': 'uint16_be',
              'scope': 'header'},
-            {'name': 'TIMESTAMP_OFFSET', 'offset': 0,  'dtype': 'uint32_be',
+            {'name': 'TIMESTAMP_OFFSET', 'offset': 0,  'dtype': f'uint{8 * timestamp_bytes}_be',
              'scope': 'event', 'event_offset': 28, 'event_stride': 12,
              'event_count': 41},
-            {'name': 'ADC_MAX',          'offset': 4,  'dtype': 'uint16_be',
+            {'name': 'ADC_MAX',          'offset': timestamp_bytes,  'dtype': 'uint16_be',
              'scope': 'event', 'event_offset': 28, 'event_stride': 12,
              'event_count': 41},
-            {'name': 'ADC_BASE',         'offset': 6,  'dtype': 'uint16_be',
+            {'name': 'ADC_BASE',         'offset': timestamp_bytes + 2,  'dtype': 'uint16_be',
              'scope': 'event', 'event_offset': 28, 'event_stride': 12,
              'event_count': 41,
              'transform': lambda v: np.round(v.astype(np.float64) / 4.0).astype(np.int32)},
@@ -180,32 +185,6 @@ class GRIDBDetectorNew:
              'repeat': 82},
             {'name': 'SHORT_SPECTRA',    'offset': 202, 'dtype': 'uint16_be',
              'repeat': 160, 'reshape': (20, 8)},
-        ])
-
-        self.hk_decoder = PacketDecoder(field_spec=[
-            {'name': 'UTC',        'offset': 4,   'dtype': 'uint32_be'},
-            {'name': 'SIPM_TEMP0', 'offset': 86,  'dtype': 'int16_be'},
-            {'name': 'SIPM_TEMP1', 'offset': 92,  'dtype': 'int16_be'},
-            {'name': 'SIPM_TEMP2', 'offset': 98,  'dtype': 'int16_be'},
-            {'name': 'SIPM_TEMP3', 'offset': 104, 'dtype': 'int16_be'},
-            {'name': 'VMON0',      'offset': 82,  'dtype': 'uint16_be'},
-            {'name': 'VMON1',      'offset': 88,  'dtype': 'uint16_be'},
-            {'name': 'VMON2',      'offset': 94,  'dtype': 'uint16_be'},
-            {'name': 'VMON3',      'offset': 100, 'dtype': 'uint16_be'},
-            {'name': 'IMON0',      'offset': 84,  'dtype': 'uint16_be'},
-            {'name': 'IMON1',      'offset': 90,  'dtype': 'uint16_be'},
-            {'name': 'IMON2',      'offset': 96,  'dtype': 'uint16_be'},
-            {'name': 'IMON3',      'offset': 102, 'dtype': 'uint16_be'},
-            {'name': 'SCTR_1_Q1', 'offset': 142, 'dtype': 'uint32_be'},
-            {'name': 'SCTR_1_Q2', 'offset': 146, 'dtype': 'uint32_be'},
-            {'name': 'SCTR_1_Q3', 'offset': 150, 'dtype': 'uint32_be'},
-            {'name': 'SCTR_1_Q4', 'offset': 154, 'dtype': 'uint32_be'},
-            {'name': 'SCTR_2_Q1', 'offset': 165, 'dtype': 'uint32_be'},
-            {'name': 'SCTR_2_Q2', 'offset': 169, 'dtype': 'uint32_be'},
-            {'name': 'SCTR_2_Q3', 'offset': 173, 'dtype': 'uint32_be'},
-            {'name': 'SCTR_2_Q4', 'offset': 177, 'dtype': 'uint32_be'},
-            {'name': 'LONGITUDE',  'offset': 181, 'dtype': 'uint16_be'},
-            {'name': 'LATITUDE',   'offset': 183, 'dtype': 'uint16_be'},
         ])
 
         # ── Calibrators (Stage 3) ──────────────────────────────────────
@@ -357,34 +336,6 @@ class GRIDBDetectorNew:
             'CHANNEL':          ['I', '',   decoded['CHANNEL']],
             'LONG_SPECTRA':     ['I', '',   decoded['LONG_SPECTRA']],
             'SHORT_SPECTRA':    ['I', '',   decoded['SHORT_SPECTRA']],
-        }
-
-    def _unpack_hk(self, raw_packets) -> dict:
-        decoded = self.hk_decoder.decode(raw_packets)
-        return {
-            'UTC':        ['J', 's',      decoded['UTC']],
-            'SIPM_TEMP0': ['I', '0.01K',  decoded['SIPM_TEMP0']],
-            'SIPM_TEMP1': ['I', '0.01K',  decoded['SIPM_TEMP1']],
-            'SIPM_TEMP2': ['I', '0.01K',  decoded['SIPM_TEMP2']],
-            'SIPM_TEMP3': ['I', '0.01K',  decoded['SIPM_TEMP3']],
-            'VMON0':      ['I', 'mV',     decoded['VMON0']],
-            'VMON1':      ['I', 'mV',     decoded['VMON1']],
-            'VMON2':      ['I', 'mV',     decoded['VMON2']],
-            'VMON3':      ['I', 'mV',     decoded['VMON3']],
-            'IMON0':      ['I', 'uA',     decoded['IMON0']],
-            'IMON1':      ['I', 'uA',     decoded['IMON1']],
-            'IMON2':      ['I', 'uA',     decoded['IMON2']],
-            'IMON3':      ['I', 'uA',     decoded['IMON3']],
-            'SCTR_1_Q1':  ['J', '',       decoded['SCTR_1_Q1']],
-            'SCTR_1_Q2':  ['J', '',       decoded['SCTR_1_Q2']],
-            'SCTR_1_Q3':  ['J', '',       decoded['SCTR_1_Q3']],
-            'SCTR_1_Q4':  ['J', '',       decoded['SCTR_1_Q4']],
-            'SCTR_2_Q1':  ['J', '',       decoded['SCTR_2_Q1']],
-            'SCTR_2_Q2':  ['J', '',       decoded['SCTR_2_Q2']],
-            'SCTR_2_Q3':  ['J', '',       decoded['SCTR_2_Q3']],
-            'SCTR_2_Q4':  ['J', '',       decoded['SCTR_2_Q4']],
-            'LONGITUDE':  ['I', 'degree', decoded['LONGITUDE']],
-            'LATITUDE':   ['I', 'degree', decoded['LATITUDE']],
         }
 
     # ================================================================

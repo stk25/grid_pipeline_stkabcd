@@ -37,7 +37,9 @@ except ImportError:
     print("Warning: grid_pipeline module not available. Using mock implementation.")
     gp = None
 
-from detectors_new import GRID11BDetectorNew
+from detector_10b import GRID10BDetectorNew
+from detector_11b import GRID11BDetectorNew
+
 from pattern_api import (
     BulkIO,
     ElementWise,
@@ -196,6 +198,8 @@ def load_energy_edges() -> np.ndarray:
 
 def create_detector(detector_type: str):
     """Factory function to create detector instances."""
+    if detector_type == '10B':
+        return GRID10BDetectorNew()
     if detector_type == '11B':
         return GRID11BDetectorNew()
     raise ValueError(f"Unknown detector type: {detector_type}")
