@@ -225,15 +225,199 @@ class DataflowPipelineNew:
         self.workflow = None
         self.mode = mode
 
-    def build_workflow(self):
+    def build_workflow(self, data_type=None):
         """Build the merged dataflow workflow."""
         if self.config.detector_type == '10B':
-            return self._build_merged_workflow_10b()
+            if data_type == 'hk':
+                return self._build_merged_workflow_10b_hk()
+            if data_type == 'sci':
+                return self._build_merged_workflow_10b_sci()
+            ValueError(f"Unknown data type: {data_type}")
         if self.config.detector_type == '11B':
             return self._build_merged_workflow_11b()
         raise ValueError(f"Unknown detector type: {self.config.detector_type}")
 
-    def _build_merged_workflow_10b(self):
+    def _build_merged_workflow_10b_hk(self):
+        self.workflow = gp.Workflow("grid-prepipeline-merged-new-10b-hk")
+        wf_config = gp.WorkflowConfig()
+        wf_config.execution_mode = "sequential"
+        wf_config.metrics_enabled = True
+        self.workflow.configure(wf_config)
+
+        detector: GRID10BDetectorNew = self.detector
+        output_path = self.config.output_path
+        processed_log = self.config.processed_log
+
+        # ================================================================
+        # Stage 1: Packet Extraction
+        #   Uses ProtocolParser via detector methods
+        # ================================================================
+
+        def file_reader_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Read raw data from file using BulkIO."""
+            results = []
+            for item in batch.data:
+                file_path = item
+                data_lvds = BulkIO.read(file_path, fmt='binary')
+                results.append({
+                    'file_path': file_path,
+                    'data_lvds': data_lvds,
+                })
+            return gp.DataBatch(batch.id, results)
+
+        file_reader = gp.ProcessNode("file_reader", file_reader_func)
+
+        def hk_handler_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Handle HK frames using ProtocolParser.parse_batch."""
+            results = []
+            for item in batch.data:
+                valid_frame_data = item.get('valid_frame_data', {})
+                detector.find_and_handle_hk_frames(
+                    item['data_lvds'], valid_frame_data
+                )
+                results.append({
+                    'file_path': item['file_path'],
+                    'valid_frame_data': valid_frame_data,
+                })
+            return gp.DataBatch(batch.id, results)
+
+        hk_handler = gp.ProcessNode("hk_handler", hk_handler_func)
+        
+        def packet_saver_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Save packets to FITS using BulkIO."""
+            results = []
+            for item in batch.data:
+                file_path = item['file_path']
+                basename = os.path.basename(file_path)
+                base_name = basename.split('.')[0] if '.' in basename else basename
+                output_filename = f"{detector.short_name}_pac_{base_name}.fits"
+                save_packets_to_fits(
+                    item['valid_frame_data'], output_path, output_filename
+                )
+                record_processed_file(file_path, processed_log)
+                results.append({
+                    'file_path': file_path,
+                    'output_file': output_filename,
+                    'packets': item['valid_frame_data'],
+                })
+            return gp.DataBatch(batch.id, results)
+
+        packet_saver = gp.ProcessNode("packet_saver", packet_saver_func)
+
+        # ── Bridge: Extract → Unpack ────────────────────────────────────
+
+        def bridge_extract_to_unpack_func(batch: gp.DataBatch) -> gp.DataBatch:
+            results = []
+            for item in batch.data:
+                results.append(os.path.join(output_path, item['output_file']))
+            return gp.DataBatch(batch.id, results)
+
+        bridge_extract_to_unpack = gp.ProcessNode(
+            "bridge_extract_to_unpack", bridge_extract_to_unpack_func
+        )
+
+        # ================================================================
+        # Stage 2: Data Unpacker
+        #   Uses PacketDecoder via detector.unpack_packets
+        # ================================================================
+
+        unpacker_processed_log = self.config.get_unpacker_log()
+
+        def packet_reader_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Read packets from FITS using BulkIO helpers."""
+            results = []
+            for item in batch.data:
+                file_path = item
+                packets_all_info = load_packets_from_fits(file_path)
+                results.append({
+                    'file_path': file_path,
+                    'packets_all_info': packets_all_info,
+                })
+            return gp.DataBatch(batch.id, results)
+
+        packet_reader = gp.ProcessNode("packet_reader", packet_reader_func)
+
+        def hk_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Unpack HOUSEKEEPING packets using PacketDecoder."""
+            results = []
+            for item in batch.data:
+                packets_all_info = item['packets_all_info']
+                unpacked = item.get('unpacked_data_all_info', {})
+                if 'HOUSEKEEPING' in packets_all_info:
+                    pkts = packets_all_info['HOUSEKEEPING'][2]
+                    if pkts:
+                        unpacked['HOUSEKEEPING'] = detector.unpack_packets(
+                            'HOUSEKEEPING', pkts
+                        )
+                results.append({
+                    'file_path': item['file_path'],
+                    'unpacked_data_all_info': unpacked,
+                })
+            return gp.DataBatch(batch.id, results)
+
+        hk_unpacker = gp.ProcessNode("hk_unpacker", hk_unpacker_func)
+
+        def unpacked_data_saver_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Save unpacked data to FITS."""
+            results = []
+            for item in batch.data:
+                file_path = item['file_path']
+                basename = os.path.basename(file_path)
+                if basename.startswith(f"{detector.short_name}_pac_"):
+                    output_filename = basename.replace('_pac_', '_unp_')
+                else:
+                    base_name = basename.split('.')[0] if '.' in basename else basename
+                    output_filename = f"{detector.short_name}_unp_{base_name}.fits"
+                unpacked_output_path = os.path.join(output_path, 'unpacked_data')
+                save_unpacked_data(
+                    item['unpacked_data_all_info'],
+                    unpacked_output_path, output_filename,
+                )
+                record_processed_file(file_path, unpacker_processed_log)
+                results.append({
+                    'file_path': file_path,
+                    'output_file': output_filename,
+                    'unpacked_data': item['unpacked_data_all_info'],
+                })
+            return gp.DataBatch(batch.id, results)
+
+        unpacked_data_saver = gp.ProcessNode(
+            "unpacked_data_saver", unpacked_data_saver_func
+        )
+
+        # ================================================================
+        # Build the unified workflow graph
+        # ================================================================
+
+        all_nodes = [
+            # Stage 1
+            file_reader,  hk_handler, packet_saver,
+            # Bridge 1
+            bridge_extract_to_unpack,
+            # Stage 2
+            packet_reader, hk_unpacker, unpacked_data_saver
+        ]
+        for node in all_nodes:
+            self.workflow.add_node(node)
+
+        # Connect all nodes sequentially
+        connections = [
+            # Stage 1
+            ("file_reader", "hk_handler"),
+            ("hk_handler", "packet_saver"),
+            # Bridge 1
+            ("packet_saver", "bridge_extract_to_unpack"),
+            # Stage 2
+            ("bridge_extract_to_unpack", "packet_reader"),
+            ("packet_reader", "hk_unpacker"),
+            ("hk_unpacker", "unpacked_data_saver")
+        ]
+        for src, dst in connections:
+            self.workflow.connect(src, dst, gp.EdgeMode.STREAM)
+
+        return self.workflow
+
+    def _build_merged_workflow_10b_sci(self):
         raise NotImplementedError
 
     def _build_merged_workflow_11b(self):
@@ -977,7 +1161,7 @@ class DataflowPipelineNew:
 
         return self.workflow
 
-    def run(self):
+    def run(self, data_type=None):
         """Execute the pipeline."""
         files = find_unprocessed_files(
             self.config.input_pattern, self.config.processed_log
@@ -989,7 +1173,7 @@ class DataflowPipelineNew:
         print(f"Found {len(files)} unprocessed files")
 
         try:
-            workflow = self.build_workflow()
+            workflow = self.build_workflow(data_type)
         except Exception as e:
             print(f"ERROR: Failed to build workflow: {e}")
             sys.exit(1)
@@ -1046,6 +1230,8 @@ Example:
                         help='Output directory')
     parser.add_argument('--detector', '-d', type=str, default="11B",
                         help='Detector type (default: 11B)')
+    parser.add_argument('--data', '-da', type=str, default=None,
+                        help='Data type (default: None)')
     parser.add_argument('--log', type=str, default=None,
                         help='Path to processed files log')
     args = parser.parse_args()
@@ -1066,7 +1252,7 @@ Example:
     )
 
     pipeline = DataflowPipelineNew(config, mode='merged')
-    pipeline.run()
+    pipeline.run(args.data)
 
     print("\nDone.")
     return 0
