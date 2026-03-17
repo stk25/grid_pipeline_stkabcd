@@ -648,7 +648,7 @@ def _dtype_byte_size(dtype: str) -> int:
         return 1
     if dtype in ('uint16_be', 'int16_be'):
         return 2
-    if dtype in ('uint32_be', 'int32_be'):
+    if dtype in ('uint32_be', 'int32_be', 'float_be'):
         return 4
     if dtype in ('uint64_be', 'int64_be'):
         return 8
@@ -662,6 +662,7 @@ def _dtype_to_numpy(dtype: str) -> np.dtype:
         'uint16_be': np.uint16, 'int16_be': np.int16,
         'uint32_be': np.uint32, 'int32_be': np.int32,
         'uint64_be': np.uint64, 'int64_be': np.int64,
+        'float_be': np.float32,
     }
     return mapping.get(dtype, np.float64)
 
@@ -688,6 +689,13 @@ def _read_scalar_be(all_data: np.ndarray, offset: int, dtype: str) -> np.ndarray
                 all_data[:, offset + 1].astype(np.uint32) << 16 |
                 all_data[:, offset + 2].astype(np.uint32) << 8 |
                 all_data[:, offset + 3].astype(np.uint32))
+
+    if dtype == 'float_be':
+        raw = (all_data[:, offset].astype(np.uint32) << 24 |
+            all_data[:, offset + 1].astype(np.uint32) << 16 |
+            all_data[:, offset + 2].astype(np.uint32) << 8 |
+            all_data[:, offset + 3].astype(np.uint32))
+        return raw.view(np.float32)
 
     if dtype == 'uint64_be':
         result = np.zeros(all_data.shape[0], dtype=np.uint64)
@@ -722,6 +730,13 @@ def _read_array_be(all_data: np.ndarray, offsets: np.ndarray, dtype: str) -> np.
                 all_data[:, offsets + 1].astype(np.uint32) << 16 |
                 all_data[:, offsets + 2].astype(np.uint32) << 8 |
                 all_data[:, offsets + 3].astype(np.uint32))
+
+    if dtype == 'float_be':
+        raw = (all_data[:, offsets].astype(np.uint32) << 24 |
+            all_data[:, offsets + 1].astype(np.uint32) << 16 |
+            all_data[:, offsets + 2].astype(np.uint32) << 8 |
+            all_data[:, offsets + 3].astype(np.uint32))
+        return raw.view(np.float32)
 
     if dtype == 'uint64_be':
         result = np.zeros((all_data.shape[0], len(offsets)), dtype=np.uint64)
