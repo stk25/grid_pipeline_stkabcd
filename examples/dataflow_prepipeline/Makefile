@@ -43,13 +43,15 @@ test-10B-1: $(DATA_10B_1)
 	python pipeline_new.py \
 		--input "$(DATA_DIR)/CATCH_0B_EVT_1131_081_20260226T140000_1AA.dat" \
 		--output $(OUTPUT_DIR) \
-		--detector "10B"
+		--detector "10B" \
+		--data "sci"
 
 test-10B-2: $(DATA_10B_2)
 	python pipeline_new.py \
 		--input "$(DATA_DIR)/CATCH_0B_EVT_1131_083_20260226T110000_1BA.dat" \
 		--output $(OUTPUT_DIR) \
-		--detector "10B"
+		--detector "10B" \
+		--data "hk"
 
 # 删除 output 后重新测试
 .PHONY: retest-11B retest-10B-1 retest-10B-2
