@@ -26,7 +26,7 @@ Classes:
 from .detectors_b import GRIDBDetectorNew
 from .detector_10b import GRID10BDetectorNew
 from .detector_11b import GRID11BDetectorNew
-from .pipeline import PipelineConfig, DataflowPipeline
+from .pipeline_new import PipelineConfig, DataflowPipelineNew
 
 __version__ = "1.0.1"
 
@@ -35,5 +35,5 @@ __all__ = [
     "GRID10BDetectorNew",
     "GRID11BDetectorNew",
     "PipelineConfig",
-    "DataflowPipeline",
+    "DataflowPipelineNew",
 ]

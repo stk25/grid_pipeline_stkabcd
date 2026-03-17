@@ -161,16 +161,188 @@ def load_packets_from_fits(file_path: str) -> dict:
     return packets_all_info
 
 
-def save_unpacked_data(unpacked_data_all_info, output_path, filename):
-    """Save unpacked data to a FITS file."""
-    from pipeline import save_unpacked_data as _save
-    _save(unpacked_data_all_info, output_path, filename)
+def create_spectrum_column(
+    field_name: str,
+    data_type: str,
+    all_info: dict[str, dict[str, list]]
+) -> fits.Column:
+    """
+    Create a FITS column for spectrum data (LONG_SPECTRA or SHORT_SPECTRA).
+    
+    Args:
+        field_name: 'LONG_SPECTRA' or 'SHORT_SPECTRA'
+        data_type: The packet type key in all_info
+        all_info: Full unpacked data structure
+        
+    Returns:
+        fits.Column object for the spectrum data
+    """
+    base_format = all_info[data_type][field_name][0]
+    unit = all_info[data_type][field_name][1]
+    data = all_info[data_type][field_name][2]
+    
+    data = np.array(data)
+    
+    if len(data) == 0:
+        # Empty data: create empty column with correct shape
+        if field_name == 'LONG_SPECTRA':
+            n_channels = 82
+            col = fits.Column(
+                name=field_name,
+                format=f'{n_channels}{base_format}',
+                unit=unit,
+                array=np.zeros((0, n_channels), dtype=np.int32)
+            )
+        elif field_name == 'SHORT_SPECTRA':
+            total_elements = 160  # 20x8
+            col = fits.Column(
+                name=field_name,
+                format=f'{total_elements}{base_format}',
+                unit=unit,
+                array=np.zeros((0, total_elements), dtype=np.int32)
+            )
+        return col
+    
+    if field_name == 'LONG_SPECTRA':
+        n_rows, n_channels = data.shape
+        col = fits.Column(
+            name=field_name,
+            format=f'{n_channels}{base_format}',
+            unit=unit,
+            array=data,
+            dim=f'({n_channels})'
+        )
+    elif field_name == 'SHORT_SPECTRA':
+        n_rows, dim1, dim2 = data.shape
+        total_elements = dim1 * dim2
+        data_reshaped = data.reshape(n_rows, total_elements)
+        col = fits.Column(
+            name=field_name,
+            format=f'{total_elements}{base_format}',
+            unit=unit,
+            array=data_reshaped,
+            dim=f'({dim2}, {dim1})'  # FITS dimension order is reversed
+        )
+    
+    return col
 
 
-def save_reconstructed_events(events, output_path, filename):
-    """Save reconstructed events to a FITS file."""
-    from pipeline import save_reconstructed_events as _save
-    _save(events, output_path, filename)
+def save_unpacked_data(
+    unpacked_data_all_info: dict[str, dict[str, list]],
+    output_path: str,
+    filename: str
+):
+    """
+    Save unpacked data to a FITS file.
+    
+    Args:
+        unpacked_data_all_info: Dict with packet types as keys and
+                               field dicts as values. Each field is
+                               {field_name: [format, unit, data_list]}
+        output_path: Directory to save the FITS file
+        filename: Output filename
+    """
+    hdu_primary = fits.PrimaryHDU()
+    all_hdus = [hdu_primary]
+    
+    for data_type in unpacked_data_all_info.keys():
+        all_columns = []
+        for key in unpacked_data_all_info[data_type].keys():
+            if key in ['LONG_SPECTRA', 'SHORT_SPECTRA']:
+                # Special handling for spectrum arrays
+                column = create_spectrum_column(
+                    field_name=key,
+                    data_type=data_type,
+                    all_info=unpacked_data_all_info
+                )
+            else:
+                # Regular scalar fields
+                array_data = unpacked_data_all_info[data_type][key][2]
+                array_data = np.array(array_data)
+                # FITS format codes: J=signed 32-bit, K=signed 64-bit, I=signed 16/32-bit,
+                # E=float32, D=float64. Map to NumPy dtypes for array creation.
+                dtype_map = {
+                    'J': np.int32, 'K': np.int64, 'I': np.int32,
+                    'E': np.float32, 'D': np.float64
+                }
+                col_format = unpacked_data_all_info[data_type][key][0]
+                dtype_t = dtype_map.get(col_format, np.float64)
+                
+                if len(array_data) == 0:
+                    array_data = np.zeros((0,), dtype=dtype_t)
+                
+                column = fits.Column(
+                    name=key,
+                    format=col_format,
+                    unit=unpacked_data_all_info[data_type][key][1],
+                    array=array_data
+                )
+            all_columns.append(column)
+        
+        if len(all_columns) == 0:
+            continue
+        
+        hdu_unpacked_data = fits.BinTableHDU.from_columns(
+            all_columns, name=data_type
+        )
+        all_hdus.append(hdu_unpacked_data)
+    
+    save_path = os.path.join(output_path, filename)
+    os.makedirs(output_path, exist_ok=True)
+    fits.HDUList(all_hdus).writeto(save_path, overwrite=True)
+    print(f"  Saved unpacked data: {save_path}")
+
+
+def save_reconstructed_events(
+    events: list[dict[str, list]],
+    output_path: str,
+    filename: str
+):
+    """
+    Save reconstructed events to a FITS file.
+    
+    Events are organized per channel (0-3), each channel stored as a
+    separate FITS binary table extension (EVENTS0, EVENTS1, EVENTS2, EVENTS3).
+    
+    This matches the output format of the original event_reconstructor.py.
+    
+    Args:
+        events: List of 4 dicts (one per channel), each containing:
+                'UTC' (list of float), 'ENERGY' (list of float),
+                'ADC_VALUE' (list of int), 'ADC_CALIBRATED' (list of float)
+        output_path: Directory to save the FITS file
+        filename: Output filename
+    """
+    hdu_primary = fits.PrimaryHDU()
+    all_hdus = [hdu_primary]
+    
+    for channel in range(4):
+        column_utc = fits.Column(
+            name='UTC', format='D', unit='s',
+            array=events[channel]['UTC']
+        )
+        column_energy = fits.Column(
+            name='ENERGY', format='D', unit='keV',
+            array=events[channel]['ENERGY']
+        )
+        column_adc_value = fits.Column(
+            name='ADC_VALUE', format='I',
+            array=events[channel]['ADC_VALUE']
+        )
+        column_adc_calibrated = fits.Column(
+            name='ADC_CALIBRATED', format='D',
+            array=events[channel]['ADC_CALIBRATED']
+        )
+        hdu_events = fits.BinTableHDU.from_columns(
+            [column_utc, column_energy, column_adc_value, column_adc_calibrated],
+            name='EVENTS' + str(channel)
+        )
+        all_hdus.append(hdu_events)
+    
+    save_path = os.path.join(output_path, filename)
+    os.makedirs(output_path, exist_ok=True)
+    fits.HDUList(all_hdus).writeto(save_path, overwrite=True)
+    print(f"  Saved reconstructed events: {save_path}")
 
 
 def save_evt_data(all_hdus, output_path, filename):
