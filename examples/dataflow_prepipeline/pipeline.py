@@ -76,8 +76,8 @@ except ImportError:
     print("Warning: grid_pipeline module not available. Using mock implementation.")
     gp = None
 
-from detectors import Detector, GRID11BDetector
-
+from detectors_b import GRIDBDetectorNew
+from detector_11b import GRID11BDetectorNew
 
 # ============================================================================
 # Configuration
@@ -467,7 +467,7 @@ def create_spectrum_column(
     return col
 
 
-def create_detector(detector_type: str) -> Detector:
+def create_detector(detector_type: str) -> GRIDBDetectorNew:
     """
     Factory function to create detector instances.
     
@@ -478,7 +478,7 @@ def create_detector(detector_type: str) -> Detector:
         Detector instance
     """
     if detector_type == '11B':
-        return GRID11BDetector()
+        return GRID11BDetectorNew()
     else:
         raise ValueError(f"Unknown detector type: {detector_type}")
 

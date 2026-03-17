@@ -23,14 +23,17 @@ Classes:
     - DataflowPipeline: Main pipeline implementation
 """
 
-from .detectors import Detector, GRID11BDetector
+from .detectors_b import GRIDBDetectorNew
+from .detector_10b import GRID10BDetectorNew
+from .detector_11b import GRID11BDetectorNew
 from .pipeline import PipelineConfig, DataflowPipeline
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 __all__ = [
-    "Detector",
-    "GRID11BDetector",
+    "GRIDBDetectorNew",
+    "GRID10BDetectorNew",
+    "GRID11BDetectorNew",
     "PipelineConfig",
     "DataflowPipeline",
 ]
