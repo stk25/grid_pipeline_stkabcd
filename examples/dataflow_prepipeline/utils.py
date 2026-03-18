@@ -10,6 +10,40 @@ from detector_10b import GRID10BDetectorNew
 from detector_11b import GRID11BDetectorNew
 
 # ============================================================================
+# Configuration (unchanged from pipeline.py)
+# ============================================================================
+
+class PipelineConfig:
+    """Configuration for the GRID pre-pipeline."""
+
+    def __init__(
+        self,
+        input_pattern: str = "*.dat",
+        output_path: str = "./output",
+        detector_type: str = "11B",
+        processed_log: str = None,
+    ):
+        self.input_pattern = input_pattern
+        self.output_path = output_path
+        self.detector_type = detector_type
+        self.processed_log = processed_log or os.path.join(
+            output_path, 'log', 'processed_raw_data.log'
+        )
+
+    def get_unpacker_log(self) -> str:
+        "获取 unpacker 的日志"
+        return os.path.join(self.output_path, 'log', 'processed_packets.log')
+
+    def get_reconstructor_log(self) -> str:
+        "获取 reconstructor 的日志"
+        return os.path.join(self.output_path, 'log', 'processed_unpacked_data.log')
+
+    def get_formatter_log(self) -> str:
+        "获取 formatter 的日志"
+        return os.path.join(self.output_path, 'log', 'processed_events.log')
+
+
+# ============================================================================
 # Utility Functions (re-used from pipeline.py)
 # ============================================================================
 

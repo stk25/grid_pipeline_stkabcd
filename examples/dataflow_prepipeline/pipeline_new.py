@@ -43,6 +43,7 @@ from pattern_api import (
 )
 
 from utils import (
+    PipelineConfig,
     find_unprocessed_files,
     record_processed_file,
     save_packets_to_fits,
@@ -55,39 +56,7 @@ from utils import (
     create_detector
 )
 
-# ============================================================================
-# Configuration (unchanged from pipeline.py)
-# ============================================================================
-
-class PipelineConfig:
-    """Configuration for the GRID pre-pipeline."""
-
-    def __init__(
-        self,
-        input_pattern: str = "*.dat",
-        output_path: str = "./output",
-        detector_type: str = "11B",
-        processed_log: str = None,
-    ):
-        self.input_pattern = input_pattern
-        self.output_path = output_path
-        self.detector_type = detector_type
-        self.processed_log = processed_log or os.path.join(
-            output_path, 'log', 'processed_raw_data.log'
-        )
-
-    def get_unpacker_log(self) -> str:
-        "获取 unpacker 的日志"
-        return os.path.join(self.output_path, 'log', 'processed_packets.log')
-
-    def get_reconstructor_log(self) -> str:
-        "获取 reconstructor 的日志"
-        return os.path.join(self.output_path, 'log', 'processed_unpacked_data.log')
-
-    def get_formatter_log(self) -> str:
-        "获取 formatter 的日志"
-        return os.path.join(self.output_path, 'log', 'processed_events.log')
-
+from workflow import Workflow
 
 # ============================================================================
 # Pattern-API constants
@@ -128,11 +97,11 @@ class DataflowPipelineNew:
         raise ValueError(f"Unknown detector type: {self.config.detector_type}")
 
     def _build_merged_workflow_10b_hk(self):
-        self.workflow = gp.Workflow("grid-prepipeline-merged-new-10b-hk")
-        wf_config = gp.WorkflowConfig()
-        wf_config.execution_mode = "sequential"
-        wf_config.metrics_enabled = True
-        self.workflow.configure(wf_config)
+        workflow = Workflow(
+            self.config,
+            self.detector,
+            "grid-prepipeline-merged-new-10b-hk"
+        )
 
         detector: GRID10BDetectorNew = self.detector
         output_path = self.config.output_path
@@ -287,32 +256,17 @@ class DataflowPipelineNew:
             # Stage 2
             packet_reader, hk_unpacker, unpacked_data_saver
         ]
-        for node in all_nodes:
-            self.workflow.add_node(node)
-
-        # Connect all nodes sequentially
-        connections = [
-            # Stage 1
-            ("file_reader", "hk_handler"),
-            ("hk_handler", "packet_saver"),
-            # Bridge 1
-            ("packet_saver", "bridge_extract_to_unpack"),
-            # Stage 2
-            ("bridge_extract_to_unpack", "packet_reader"),
-            ("packet_reader", "hk_unpacker"),
-            ("hk_unpacker", "unpacked_data_saver")
-        ]
-        for src, dst in connections:
-            self.workflow.connect(src, dst, gp.EdgeMode.STREAM)
+        workflow.build(all_nodes)
+        self.workflow = workflow.workflow
 
         return self.workflow
 
     def _build_merged_workflow_10b_sci(self):
-        self.workflow = gp.Workflow("grid-prepipeline-merged-new-10b-sci")
-        wf_config = gp.WorkflowConfig()
-        wf_config.execution_mode = "sequential"
-        wf_config.metrics_enabled = True
-        self.workflow.configure(wf_config)
+        workflow = Workflow(
+            self.config,
+            self.detector,
+            "grid-prepipeline-merged-new-10b-sci"
+        )
 
         detector: GRID10BDetectorNew = self.detector
         output_path = self.config.output_path
@@ -467,32 +421,17 @@ class DataflowPipelineNew:
             # Stage 2
             packet_reader, spec_unpacker, unpacked_data_saver
         ]
-        for node in all_nodes:
-            self.workflow.add_node(node)
-
-        # Connect all nodes sequentially
-        connections = [
-            # Stage 1
-            ("file_reader", "spec_classifier"),
-            ("spec_classifier", "packet_saver"),
-            # Bridge 1
-            ("packet_saver", "bridge_extract_to_unpack"),
-            # Stage 2
-            ("bridge_extract_to_unpack", "packet_reader"),
-            ("packet_reader", "spec_unpacker"),
-            ("spec_unpacker", "unpacked_data_saver")
-        ]
-        for src, dst in connections:
-            self.workflow.connect(src, dst, gp.EdgeMode.STREAM)
+        workflow.build(all_nodes)
+        self.workflow = workflow.workflow
 
         return self.workflow
 
     def _build_merged_workflow_11b(self):
-        self.workflow = gp.Workflow("grid-prepipeline-merged-new")
-        wf_config = gp.WorkflowConfig()
-        wf_config.execution_mode = "sequential"
-        wf_config.metrics_enabled = True
-        self.workflow.configure(wf_config)
+        workflow = Workflow(
+            self.config,
+            self.detector,
+            "grid-prepipeline-merged-new"
+        )
 
         detector = self.detector
         output_path = self.config.output_path
@@ -1183,48 +1122,8 @@ class DataflowPipelineNew:
             evt_reader, metadata_builder, ebounds_builder,
             gti_builder, events_formatter, evt_writer,
         ]
-        for node in all_nodes:
-            self.workflow.add_node(node)
-
-        # Connect all nodes sequentially
-        connections = [
-            # Stage 1
-            ("file_reader", "lvds_unpacker"),
-            ("lvds_unpacker", "app_unpacker"),
-            ("app_unpacker", "tte_classifier"),
-            ("tte_classifier", "spec_classifier"),
-            ("spec_classifier", "hk_handler"),
-            ("hk_handler", "packet_saver"),
-            # Bridge 1
-            ("packet_saver", "bridge_extract_to_unpack"),
-            # Stage 2
-            ("bridge_extract_to_unpack", "packet_reader"),
-            ("packet_reader", "event_unpacker"),
-            ("event_unpacker", "spec_unpacker"),
-            ("spec_unpacker", "hk_unpacker"),
-            ("hk_unpacker", "unpacked_data_saver"),
-            # Bridge 2
-            ("unpacked_data_saver", "bridge_unpack_to_reconstruct"),
-            # Stage 3
-            ("bridge_unpack_to_reconstruct", "ec_coef_loader"),
-            ("ec_coef_loader", "event_data_reader"),
-            ("event_data_reader", "utc_refiner"),
-            ("utc_refiner", "adc_calibrator"),
-            ("adc_calibrator", "energy_converter"),
-            ("energy_converter", "event_writer"),
-            ("event_writer", "event_saver"),
-            # Bridge 3
-            ("event_saver", "bridge_reconstruct_to_format"),
-            # Stage 4
-            ("bridge_reconstruct_to_format", "evt_reader"),
-            ("evt_reader", "metadata_builder"),
-            ("metadata_builder", "ebounds_builder"),
-            ("ebounds_builder", "gti_builder"),
-            ("gti_builder", "events_formatter"),
-            ("events_formatter", "evt_writer"),
-        ]
-        for src, dst in connections:
-            self.workflow.connect(src, dst, gp.EdgeMode.STREAM)
+        workflow.build(all_nodes)
+        self.workflow = workflow.workflow
 
         return self.workflow
 
