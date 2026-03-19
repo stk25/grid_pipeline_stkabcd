@@ -31,10 +31,7 @@ from astropy.time import Time
 
 import grid_pipeline as gp
 
-from detector_10b import GRID10BDetectorNew
-
 from pattern_api import (
-    BulkIO,
     ElementWise,
     Aggregate,
     GroupBy,
@@ -46,17 +43,13 @@ from utils import (
     PipelineConfig,
     find_unprocessed_files,
     record_processed_file,
-    save_packets_to_fits,
-    load_packets_from_fits,
-    # create_spectrum_column,
-    save_unpacked_data,
     save_reconstructed_events,
     save_evt_data,
     load_energy_edges,
     create_detector
 )
 
-from workflow import Workflow
+from workflow import PatternNodes, Workflow
 
 # ============================================================================
 # Pattern-API constants
@@ -102,159 +95,15 @@ class DataflowPipelineNew:
             self.detector,
             "grid-prepipeline-merged-new-10b-hk"
         )
-
-        detector: GRID10BDetectorNew = self.detector
-        output_path = self.config.output_path
-        processed_log = self.config.processed_log
-
-        # ================================================================
-        # Stage 1: Packet Extraction
-        #   Uses ProtocolParser via detector methods
-        # ================================================================
-
-        def file_reader_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Read raw data from file using BulkIO."""
-            results = []
-            for item in batch.data:
-                file_path = item
-                data_lvds = BulkIO.read(file_path, fmt='binary')
-                results.append({
-                    'file_path': file_path,
-                    'data_lvds': data_lvds,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        file_reader = gp.ProcessNode("file_reader", file_reader_func)
-
-        def hk_handler_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Handle HK frames using ProtocolParser.parse_batch."""
-            results = []
-            for item in batch.data:
-                valid_frame_data = item.get('valid_frame_data', {})
-                detector.find_and_handle_hk_frames(
-                    item['data_lvds'], valid_frame_data
-                )
-                results.append({
-                    'file_path': item['file_path'],
-                    'valid_frame_data': valid_frame_data,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        hk_handler = gp.ProcessNode("hk_handler", hk_handler_func)
-
-        def packet_saver_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Save packets to FITS using BulkIO."""
-            results = []
-            for item in batch.data:
-                file_path = item['file_path']
-                basename = os.path.basename(file_path)
-                base_name = basename.split('.')[0] if '.' in basename else basename
-                output_filename = f"{detector.short_name}_pac_{base_name}.fits"
-                save_packets_to_fits(
-                    item['valid_frame_data'], output_path, output_filename
-                )
-                record_processed_file(file_path, processed_log)
-                results.append({
-                    'file_path': file_path,
-                    'output_file': output_filename,
-                    'packets': item['valid_frame_data'],
-                })
-            return gp.DataBatch(batch.id, results)
-
-        packet_saver = gp.ProcessNode("packet_saver", packet_saver_func)
-
-        # ── Bridge: Extract → Unpack ────────────────────────────────────
-
-        def bridge_extract_to_unpack_func(batch: gp.DataBatch) -> gp.DataBatch:
-            results = []
-            for item in batch.data:
-                results.append(os.path.join(output_path, item['output_file']))
-            return gp.DataBatch(batch.id, results)
-
-        bridge_extract_to_unpack = gp.ProcessNode(
-            "bridge_extract_to_unpack", bridge_extract_to_unpack_func
-        )
-
-        # ================================================================
-        # Stage 2: Data Unpacker
-        #   Uses PacketDecoder via detector.unpack_packets
-        # ================================================================
-
-        unpacker_processed_log = self.config.get_unpacker_log()
-
-        def packet_reader_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Read packets from FITS using BulkIO helpers."""
-            results = []
-            for item in batch.data:
-                file_path = item
-                packets_all_info = load_packets_from_fits(file_path)
-                results.append({
-                    'file_path': file_path,
-                    'packets_all_info': packets_all_info,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        packet_reader = gp.ProcessNode("packet_reader", packet_reader_func)
-
-        def hk_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Unpack HOUSEKEEPING packets using PacketDecoder."""
-            results = []
-            for item in batch.data:
-                packets_all_info = item['packets_all_info']
-                unpacked = item.get('unpacked_data_all_info', {})
-                if 'HOUSEKEEPING' in packets_all_info:
-                    pkts = packets_all_info['HOUSEKEEPING'][2]
-                    if pkts:
-                        unpacked['HOUSEKEEPING'] = detector.unpack_packets(
-                            'HOUSEKEEPING', pkts
-                        )
-                results.append({
-                    'file_path': item['file_path'],
-                    'unpacked_data_all_info': unpacked,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        hk_unpacker = gp.ProcessNode("hk_unpacker", hk_unpacker_func)
-
-        def unpacked_data_saver_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Save unpacked data to FITS."""
-            results = []
-            for item in batch.data:
-                file_path = item['file_path']
-                basename = os.path.basename(file_path)
-                if basename.startswith(f"{detector.short_name}_pac_"):
-                    output_filename = basename.replace('_pac_', '_unp_')
-                else:
-                    base_name = basename.split('.')[0] if '.' in basename else basename
-                    output_filename = f"{detector.short_name}_unp_{base_name}.fits"
-                unpacked_output_path = os.path.join(output_path, 'unpacked_data')
-                save_unpacked_data(
-                    item['unpacked_data_all_info'],
-                    unpacked_output_path, output_filename,
-                )
-                record_processed_file(file_path, unpacker_processed_log)
-                results.append({
-                    'file_path': file_path,
-                    'output_file': output_filename,
-                    'unpacked_data': item['unpacked_data_all_info'],
-                })
-            return gp.DataBatch(batch.id, results)
-
-        unpacked_data_saver = gp.ProcessNode(
-            "unpacked_data_saver", unpacked_data_saver_func
-        )
-
-        # ================================================================
-        # Build the unified workflow graph
-        # ================================================================
+        nodes = PatternNodes(self.config, self.detector)
 
         all_nodes = [
             # Stage 1
-            file_reader,  hk_handler, packet_saver,
+            nodes.file_reader(), nodes.hk_handler(), nodes.packet_saver(),
             # Bridge 1
-            bridge_extract_to_unpack,
+            nodes.bridge("extract_to_unpack"),
             # Stage 2
-            packet_reader, hk_unpacker, unpacked_data_saver
+            nodes.packet_reader(), nodes.hk_unpacker(), nodes.unpacked_data_saver()
         ]
         workflow.build(all_nodes)
         self.workflow = workflow.workflow
@@ -267,159 +116,15 @@ class DataflowPipelineNew:
             self.detector,
             "grid-prepipeline-merged-new-10b-sci"
         )
-
-        detector: GRID10BDetectorNew = self.detector
-        output_path = self.config.output_path
-        processed_log = self.config.processed_log
-
-        # ================================================================
-        # Stage 1: Packet Extraction
-        #   Uses ProtocolParser via detector methods
-        # ================================================================
-
-        def file_reader_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Read raw data from file using BulkIO."""
-            results = []
-            for item in batch.data:
-                file_path = item
-                data_lvds = BulkIO.read(file_path, fmt='binary')
-                results.append({
-                    'file_path': file_path,
-                    'data_lvds': data_lvds,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        file_reader = gp.ProcessNode("file_reader", file_reader_func)
-
-        def spec_classifier_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Classify SPEC frames using ProtocolParser.parse_batch."""
-            results = []
-            for item in batch.data:
-                valid_frame_data = item.get('valid_frame_data', {})
-                detector.find_and_classify_spec_frames(
-                    item['data_lvds'], valid_frame_data
-                )
-                results.append({
-                    'file_path': item['file_path'],
-                    'valid_frame_data': valid_frame_data,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        spec_classifier = gp.ProcessNode("spec_classifier", spec_classifier_func)
-
-        def packet_saver_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Save packets to FITS using BulkIO."""
-            results = []
-            for item in batch.data:
-                file_path = item['file_path']
-                basename = os.path.basename(file_path)
-                base_name = basename.split('.')[0] if '.' in basename else basename
-                output_filename = f"{detector.short_name}_pac_{base_name}.fits"
-                save_packets_to_fits(
-                    item['valid_frame_data'], output_path, output_filename
-                )
-                record_processed_file(file_path, processed_log)
-                results.append({
-                    'file_path': file_path,
-                    'output_file': output_filename,
-                    'packets': item['valid_frame_data'],
-                })
-            return gp.DataBatch(batch.id, results)
-
-        packet_saver = gp.ProcessNode("packet_saver", packet_saver_func)
-
-        # ── Bridge: Extract → Unpack ────────────────────────────────────
-
-        def bridge_extract_to_unpack_func(batch: gp.DataBatch) -> gp.DataBatch:
-            results = []
-            for item in batch.data:
-                results.append(os.path.join(output_path, item['output_file']))
-            return gp.DataBatch(batch.id, results)
-
-        bridge_extract_to_unpack = gp.ProcessNode(
-            "bridge_extract_to_unpack", bridge_extract_to_unpack_func
-        )
-
-        # ================================================================
-        # Stage 2: Data Unpacker
-        #   Uses PacketDecoder via detector.unpack_packets
-        # ================================================================
-
-        unpacker_processed_log = self.config.get_unpacker_log()
-
-        def packet_reader_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Read packets from FITS using BulkIO helpers."""
-            results = []
-            for item in batch.data:
-                file_path = item
-                packets_all_info = load_packets_from_fits(file_path)
-                results.append({
-                    'file_path': file_path,
-                    'packets_all_info': packets_all_info,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        packet_reader = gp.ProcessNode("packet_reader", packet_reader_func)
-
-
-        def spec_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Unpack SPECTRA packets using PacketDecoder."""
-            results = []
-            for item in batch.data:
-                packets_all_info = item['packets_all_info']
-                unpacked = item.get('unpacked_data_all_info', {})
-                if 'SPECTRA' in packets_all_info:
-                    pkts = packets_all_info['SPECTRA'][2]
-                    if pkts:
-                        unpacked['SPECTRA'] = detector.unpack_packets('SPECTRA', pkts)
-                results.append({
-                    'file_path': item['file_path'],
-                    'packets_all_info': packets_all_info,
-                    'unpacked_data_all_info': unpacked,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        spec_unpacker = gp.ProcessNode("spec_unpacker", spec_unpacker_func)
-
-        def unpacked_data_saver_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Save unpacked data to FITS."""
-            results = []
-            for item in batch.data:
-                file_path = item['file_path']
-                basename = os.path.basename(file_path)
-                if basename.startswith(f"{detector.short_name}_pac_"):
-                    output_filename = basename.replace('_pac_', '_unp_')
-                else:
-                    base_name = basename.split('.')[0] if '.' in basename else basename
-                    output_filename = f"{detector.short_name}_unp_{base_name}.fits"
-                unpacked_output_path = os.path.join(output_path, 'unpacked_data')
-                save_unpacked_data(
-                    item['unpacked_data_all_info'],
-                    unpacked_output_path, output_filename,
-                )
-                record_processed_file(file_path, unpacker_processed_log)
-                results.append({
-                    'file_path': file_path,
-                    'output_file': output_filename,
-                    'unpacked_data': item['unpacked_data_all_info'],
-                })
-            return gp.DataBatch(batch.id, results)
-
-        unpacked_data_saver = gp.ProcessNode(
-            "unpacked_data_saver", unpacked_data_saver_func
-        )
-
-        # ================================================================
-        # Build the unified workflow graph
-        # ================================================================
+        nodes = PatternNodes(self.config, self.detector)
 
         all_nodes = [
             # Stage 1
-            file_reader, spec_classifier, packet_saver,
+            nodes.file_reader(), nodes.spec_classifier(), nodes.packet_saver(),
             # Bridge 1
-            bridge_extract_to_unpack,
+            nodes.bridge("extract_to_unpack"),
             # Stage 2
-            packet_reader, spec_unpacker, unpacked_data_saver
+            nodes.packet_reader(), nodes.spec_unpacker(), nodes.unpacked_data_saver()
         ]
         workflow.build(all_nodes)
         self.workflow = workflow.workflow
@@ -432,259 +137,10 @@ class DataflowPipelineNew:
             self.detector,
             "grid-prepipeline-merged-new"
         )
+        nodes = PatternNodes(self.config, self.detector)
 
         detector = self.detector
         output_path = self.config.output_path
-        processed_log = self.config.processed_log
-
-        # ================================================================
-        # Stage 1: Packet Extraction
-        #   Uses ProtocolParser via detector methods
-        # ================================================================
-
-        def file_reader_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Read raw data from file using BulkIO."""
-            results = []
-            for item in batch.data:
-                file_path = item
-                data_lvds = BulkIO.read(file_path, fmt='binary')
-                results.append({
-                    'file_path': file_path,
-                    'data_lvds': data_lvds,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        file_reader = gp.ProcessNode("file_reader", file_reader_func)
-
-        def lvds_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Unpack LVDS packets using ProtocolParser."""
-            results = []
-            for item in batch.data:
-                data_app = detector.find_and_unpack_lvds_packets(item['data_lvds'])
-                results.append({
-                    'file_path': item['file_path'],
-                    'data_app': data_app,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        lvds_unpacker = gp.ProcessNode("lvds_unpacker", lvds_unpacker_func)
-
-        def app_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Unpack application-layer packets using ProtocolParser."""
-            results = []
-            for item in batch.data:
-                data_frame = detector.find_and_unpack_app_packets(item['data_app'])
-                results.append({
-                    'file_path': item['file_path'],
-                    'data_frame': data_frame,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        app_unpacker = gp.ProcessNode("app_unpacker", app_unpacker_func)
-
-        def tte_classifier_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Classify TTE frames using ProtocolParser.parse_batch."""
-            results = []
-            for item in batch.data:
-                valid_frame_data = item.get('valid_frame_data', {})
-                detector.find_and_classify_tte_frames(
-                    item['data_frame']['sci'], valid_frame_data
-                )
-                results.append({
-                    'file_path': item['file_path'],
-                    'data_frame': item['data_frame'],
-                    'valid_frame_data': valid_frame_data,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        tte_classifier = gp.ProcessNode("tte_classifier", tte_classifier_func)
-
-        def spec_classifier_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Classify SPEC frames using ProtocolParser.parse_batch."""
-            results = []
-            for item in batch.data:
-                valid_frame_data = item['valid_frame_data']
-                detector.find_and_classify_spec_frames(
-                    item['data_frame']['sci'], valid_frame_data
-                )
-                results.append({
-                    'file_path': item['file_path'],
-                    'data_frame': item['data_frame'],
-                    'valid_frame_data': valid_frame_data,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        spec_classifier = gp.ProcessNode("spec_classifier", spec_classifier_func)
-
-        def hk_handler_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Handle HK frames using ProtocolParser.parse_batch."""
-            results = []
-            for item in batch.data:
-                valid_frame_data = item['valid_frame_data']
-                detector.find_and_handle_hk_frames(
-                    item['data_frame']['hk'], valid_frame_data
-                )
-                results.append({
-                    'file_path': item['file_path'],
-                    'valid_frame_data': valid_frame_data,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        hk_handler = gp.ProcessNode("hk_handler", hk_handler_func)
-
-        def packet_saver_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Save packets to FITS using BulkIO."""
-            results = []
-            for item in batch.data:
-                file_path = item['file_path']
-                basename = os.path.basename(file_path)
-                base_name = basename.split('.')[0] if '.' in basename else basename
-                output_filename = f"{detector.short_name}_pac_{base_name}.fits"
-                save_packets_to_fits(
-                    item['valid_frame_data'], output_path, output_filename
-                )
-                record_processed_file(file_path, processed_log)
-                results.append({
-                    'file_path': file_path,
-                    'output_file': output_filename,
-                    'packets': item['valid_frame_data'],
-                })
-            return gp.DataBatch(batch.id, results)
-
-        packet_saver = gp.ProcessNode("packet_saver", packet_saver_func)
-
-        # ── Bridge: Extract → Unpack ────────────────────────────────────
-
-        def bridge_extract_to_unpack_func(batch: gp.DataBatch) -> gp.DataBatch:
-            results = []
-            for item in batch.data:
-                results.append(os.path.join(output_path, item['output_file']))
-            return gp.DataBatch(batch.id, results)
-
-        bridge_extract_to_unpack = gp.ProcessNode(
-            "bridge_extract_to_unpack", bridge_extract_to_unpack_func
-        )
-
-        # ================================================================
-        # Stage 2: Data Unpacker
-        #   Uses PacketDecoder via detector.unpack_packets
-        # ================================================================
-
-        unpacker_processed_log = self.config.get_unpacker_log()
-
-        def packet_reader_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Read packets from FITS using BulkIO helpers."""
-            results = []
-            for item in batch.data:
-                file_path = item
-                packets_all_info = load_packets_from_fits(file_path)
-                results.append({
-                    'file_path': file_path,
-                    'packets_all_info': packets_all_info,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        packet_reader = gp.ProcessNode("packet_reader", packet_reader_func)
-
-        def event_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Unpack EVENT packets using PacketDecoder."""
-            results = []
-            for item in batch.data:
-                packets_all_info = item['packets_all_info']
-                unpacked = item.get('unpacked_data_all_info', {})
-                if 'EVENTS' in packets_all_info:
-                    pkts = packets_all_info['EVENTS'][2]
-                    if pkts:
-                        unpacked['EVENTS'] = detector.unpack_packets('EVENTS', pkts)
-                results.append({
-                    'file_path': item['file_path'],
-                    'packets_all_info': packets_all_info,
-                    'unpacked_data_all_info': unpacked,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        event_unpacker = gp.ProcessNode("event_unpacker", event_unpacker_func)
-
-        def spec_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Unpack SPECTRA packets using PacketDecoder."""
-            results = []
-            for item in batch.data:
-                packets_all_info = item['packets_all_info']
-                unpacked = item['unpacked_data_all_info']
-                if 'SPECTRA' in packets_all_info:
-                    pkts = packets_all_info['SPECTRA'][2]
-                    if pkts:
-                        unpacked['SPECTRA'] = detector.unpack_packets('SPECTRA', pkts)
-                results.append({
-                    'file_path': item['file_path'],
-                    'packets_all_info': packets_all_info,
-                    'unpacked_data_all_info': unpacked,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        spec_unpacker = gp.ProcessNode("spec_unpacker", spec_unpacker_func)
-
-        def hk_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Unpack HOUSEKEEPING packets using PacketDecoder."""
-            results = []
-            for item in batch.data:
-                packets_all_info = item['packets_all_info']
-                unpacked = item['unpacked_data_all_info']
-                if 'HOUSEKEEPING' in packets_all_info:
-                    pkts = packets_all_info['HOUSEKEEPING'][2]
-                    if pkts:
-                        unpacked['HOUSEKEEPING'] = detector.unpack_packets(
-                            'HOUSEKEEPING', pkts
-                        )
-                results.append({
-                    'file_path': item['file_path'],
-                    'unpacked_data_all_info': unpacked,
-                })
-            return gp.DataBatch(batch.id, results)
-
-        hk_unpacker = gp.ProcessNode("hk_unpacker", hk_unpacker_func)
-
-        def unpacked_data_saver_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Save unpacked data to FITS."""
-            results = []
-            for item in batch.data:
-                file_path = item['file_path']
-                basename = os.path.basename(file_path)
-                if basename.startswith(f"{detector.short_name}_pac_"):
-                    output_filename = basename.replace('_pac_', '_unp_')
-                else:
-                    base_name = basename.split('.')[0] if '.' in basename else basename
-                    output_filename = f"{detector.short_name}_unp_{base_name}.fits"
-                unpacked_output_path = os.path.join(output_path, 'unpacked_data')
-                save_unpacked_data(
-                    item['unpacked_data_all_info'],
-                    unpacked_output_path, output_filename,
-                )
-                record_processed_file(file_path, unpacker_processed_log)
-                results.append({
-                    'file_path': file_path,
-                    'output_file': output_filename,
-                    'unpacked_data': item['unpacked_data_all_info'],
-                })
-            return gp.DataBatch(batch.id, results)
-
-        unpacked_data_saver = gp.ProcessNode(
-            "unpacked_data_saver", unpacked_data_saver_func
-        )
-
-        # ── Bridge: Unpack → Reconstruct ────────────────────────────────
-
-        def bridge_unpack_to_reconstruct_func(batch: gp.DataBatch) -> gp.DataBatch:
-            results = []
-            for item in batch.data:
-                results.append(
-                    os.path.join(output_path, 'unpacked_data', item['output_file'])
-                )
-            return gp.DataBatch(batch.id, results)
-
-        bridge_unpack_to_reconstruct = gp.ProcessNode(
-            "bridge_unpack_to_reconstruct", bridge_unpack_to_reconstruct_func
-        )
 
         # ================================================================
         # Stage 3: Event Reconstructor
@@ -1104,15 +560,18 @@ class DataflowPipelineNew:
 
         all_nodes = [
             # Stage 1
-            file_reader, lvds_unpacker, app_unpacker,
-            tte_classifier, spec_classifier, hk_handler, packet_saver,
+            nodes.file_reader(),
+            nodes.lvds_unpacker(), nodes.app_unpacker(),
+            nodes.tte_classifier(), nodes.spec_classifier(), nodes.hk_handler(),
+            nodes.packet_saver(),
             # Bridge 1
-            bridge_extract_to_unpack,
+            nodes.bridge("extract_to_unpack"),
             # Stage 2
-            packet_reader, event_unpacker, spec_unpacker,
-            hk_unpacker, unpacked_data_saver,
+            nodes.packet_reader(),
+            nodes.event_unpacker(), nodes.spec_unpacker(), nodes.hk_unpacker(),
+            nodes.unpacked_data_saver(),
             # Bridge 2
-            bridge_unpack_to_reconstruct,
+            nodes.bridge("unpack_to_reconstruct"),
             # Stage 3
             ec_coef_loader, event_data_reader, utc_refiner,
             adc_calibrator, energy_converter, event_writer, event_saver,
