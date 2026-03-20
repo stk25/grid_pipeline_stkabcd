@@ -121,6 +121,10 @@ class GRIDBDetectorNew(ABC):
         self.gagg_channels = gagg_channels  # TODO: 该属性在后续未使用, 疑似后续使用了硬编码
         self.output_path = output_path  # TODO: 该属性在后续未使用, 被 PipelineConfig 中的 output_path 替代
 
+        # 长周期与短周期的能谱区间个数
+        self.long_num = 82
+        self.short_num = 8
+
         # 11B 相较于 10B 改变的部分
         timestamp_bytes = 8
         if short_name == '11B':
@@ -190,7 +194,10 @@ class GRIDBDetectorNew(ABC):
             frame_size=528,
             header_spec={
                 'utc':       {'offset': 4,  'size': 4, 'endian': 'big'},
-                'timestamp': {'offset': 28, 'size': timestamp_bytes, 'endian': 'big'},
+                'timestamp': {'offset': 30, 'size': 8, 'endian': 'big'},
+                # TODO: 确认这里是否需要校验能谱区间个数
+                'long_num':  {'offset': 26, 'size': 2, 'endian': 'big'},
+                'short_num': {'offset': 28, 'size': 2, 'endian': 'big'},
             },
             crc={
                 'func': crc16_xmodem_nd,
@@ -198,7 +205,11 @@ class GRIDBDetectorNew(ABC):
                 'stored_offset': 522,
                 'stored_size': 2,
             },
-            filters=[lambda h: h['utc'] != 0],
+            filters=[
+                lambda h: h['utc'] != 0,
+                lambda h: h['long_num'] == self.long_num,
+                lambda h: h['short_num'] == self.short_num,
+            ]
         )
 
         # Housekeeping parser
