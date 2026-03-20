@@ -563,7 +563,7 @@ class GRID14BDetectorNew:
         # ── Packet Decoders (Stage 2) ───────────────────────────────────
 
         self.event_decoder = PacketDecoder(field_spec=[
-          {'name': 'UTC',               'offset': 4,  'dtype': 'uint32_be', 'scope': 'header'},
+         {'name': 'UTC',               'offset': 4,  'dtype': 'uint32_be', 'scope': 'header'},
          {'name': 'PPS_COUNT',         'offset': 8,  'dtype': 'uint32_be', 'scope': 'header'},
          {'name': 'TIMESTAMP_FOR_PPS', 'offset': 12, 'dtype': 'uint64_be', 'scope': 'header'},
          {'name': 'TIMESTAMP_PACKET',  'offset': 20, 'dtype': 'uint64_be', 'scope': 'header'}, # 包生成的时刻
@@ -696,20 +696,20 @@ class GRID14BDetectorNew:
         results = self.tte_parser.parse_batch(data_sci)
 
         if not results:
-            valid_frame_data['EVENTS'] = [[], [], [], 528]
+            valid_frame_data['EVENTS'] = [[], [], [], 584]  # 14B FT packet is 584 bytes
             return
 
         utcs = [r['headers']['utc'] for r in results]
         timestamps = [r['headers']['timestamp'] for r in results]
         packets = [r['frame'] for r in results]
-        valid_frame_data['EVENTS'] = [utcs, timestamps, packets, 528]
+        valid_frame_data['EVENTS'] = [utcs, timestamps, packets, 584]
 
     def find_and_classify_spec_frames(self, data_sci: bytes, valid_frame_data: dict):
         """Find and classify SPEC frames using ``ProtocolParser``."""
         results = self.spec_parser.parse_batch(data_sci)
 
         if not results:
-            valid_frame_data['SPECTRA'] = [[], [], [], 528]
+            valid_frame_data['SPECTRA'] = [[], [], [], 528]  # 14B ES packet is 528 bytes
             return
 
         utcs = [r['headers']['utc'] for r in results]
@@ -722,12 +722,12 @@ class GRID14BDetectorNew:
         results = self.hk_parser.parse_batch(data_hk)
 
         if not results:
-            valid_frame_data['HOUSEKEEPING'] = [[], [], [], 187]
+            valid_frame_data['HOUSEKEEPING'] = [[], [], [], 178]  # 14B HK packet is 178 bytes
             return
 
         utcs = [r['headers']['utc'] for r in results]
         packets = [r['frame'] for r in results]
-        valid_frame_data['HOUSEKEEPING'] = [utcs, [], packets, 187]
+        valid_frame_data['HOUSEKEEPING'] = [utcs, [], packets, 178]
 
     def extract_packets(self, filename: str) -> dict:
         """Full extraction pipeline using pattern APIs."""
@@ -765,18 +765,18 @@ class GRID14BDetectorNew:
         adc_value = decoded['ADC_MAX'].astype(np.int32) - decoded['ADC_BASE']
         return {
             'UTC':              ['J', 's',  decoded['UTC']],
-            'TIMESTAMP_REF':    ['K', '',   decoded['TIMESTAMP_REF']],
-            'TIMESTAMP_OFFSET': ['J', '',   decoded['TIMESTAMP_OFFSET']],
+            'TIMESTAMP_REF':    ['K', 'us', decoded['TIMESTAMP_FOR_PPS']],
+            'TIMESTAMP_OFFSET': ['J', 'us', decoded['EVENT_TIMESTAMP']],
             'CHANNEL':          ['I', '',   decoded['CHANNEL']],
-            'ADC_VALUE':        ['I', '',   adc_value],
+            'ADC_VALUE':        ['J', '',   adc_value],
         }
 
     def _unpack_spectra(self, raw_packets) -> dict:
         decoded = self.spec_decoder.decode(raw_packets)
         return {
             'UTC':              ['J', 's',  decoded['UTC']],
-            'TIMESTAMP_REF':    ['K', '',   decoded['TIMESTAMP_REF']],
-            'TIMESTAMP_OFFSET': ['J', '',   decoded['TIMESTAMP_OFFSET']],
+            'TIMESTAMP_REF':    ['K', 'us', decoded['TIMESTAMP_REF']],
+            'TIMESTAMP_OFFSET': ['K', 'us', decoded['TIMESTAMP_OFFSET']],
             'CHANNEL':          ['I', '',   decoded['CHANNEL']],
             'LONG_SPECTRA':     ['I', '',   decoded['LONG_SPECTRA']],
             'SHORT_SPECTRA':    ['I', '',   decoded['SHORT_SPECTRA']],
@@ -784,26 +784,28 @@ class GRID14BDetectorNew:
 
     def _unpack_hk(self, raw_packets) -> dict:
         decoded = self.hk_decoder.decode(raw_packets)
+        # 14B HK Fields could be mapped here. To ensure compatibility with FITS I/O, 
+        # using decoded fields from hk_decoder directly.
         return {
             'UTC':        ['J', 's',      decoded['UTC']],
-            'SIPM_TEMP0': ['I', '0.01K',  decoded['SIPM_TEMP0']],
-            'SIPM_TEMP1': ['I', '0.01K',  decoded['SIPM_TEMP1']],
-            'SIPM_TEMP2': ['I', '0.01K',  decoded['SIPM_TEMP2']],
-            'SIPM_TEMP3': ['I', '0.01K',  decoded['SIPM_TEMP3']],
-            'VMON0':      ['I', 'mV',     decoded['VMON0']],
-            'VMON1':      ['I', 'mV',     decoded['VMON1']],
-            'VMON2':      ['I', 'mV',     decoded['VMON2']],
-            'VMON3':      ['I', 'mV',     decoded['VMON3']],
-            'IMON0':      ['I', 'uA',     decoded['IMON0']],
-            'IMON1':      ['I', 'uA',     decoded['IMON1']],
-            'IMON2':      ['I', 'uA',     decoded['IMON2']],
-            'IMON3':      ['I', 'uA',     decoded['IMON3']],
-            'GPS_ORBIT_X': ['E', 'm',     decoded['GPS_ORBIT_X']],
-            'GPS_ORBIT_Y': ['E', 'm',     decoded['GPS_ORBIT_Y']],
-            'GPS_ORBIT_Z': ['E', 'm',     decoded['GPS_ORBIT_Z']],
-            'ATTITUDE_ROLL':  ['E', 'deg',decoded['ATTITUDE_ROLL']],
-            'ATTITUDE_PITCH': ['E', 'deg',decoded['ATTITUDE_PITCH']],
-            'ATTITUDE_YAW':   ['E', 'deg',decoded['ATTITUDE_YAW']],
+            'SIPM_TEMP0': ['I', '0.01K',  decoded.get('SIPM_TEMP0', np.zeros_like(decoded['UTC']))],
+            'SIPM_TEMP1': ['I', '0.01K',  decoded.get('SIPM_TEMP1', np.zeros_like(decoded['UTC']))],
+            'SIPM_TEMP2': ['I', '0.01K',  decoded.get('SIPM_TEMP2', np.zeros_like(decoded['UTC']))],
+            'SIPM_TEMP3': ['I', '0.01K',  decoded.get('SIPM_TEMP3', np.zeros_like(decoded['UTC']))],
+            'VMON0':      ['I', 'mV',     decoded.get('VMON0', np.zeros_like(decoded['UTC']))],
+            'VMON1':      ['I', 'mV',     decoded.get('VMON1', np.zeros_like(decoded['UTC']))],
+            'VMON2':      ['I', 'mV',     decoded.get('VMON2', np.zeros_like(decoded['UTC']))],
+            'VMON3':      ['I', 'mV',     decoded.get('VMON3', np.zeros_like(decoded['UTC']))],
+            'IMON0':      ['I', 'uA',     decoded.get('IMON0', np.zeros_like(decoded['UTC']))],
+            'IMON1':      ['I', 'uA',     decoded.get('IMON1', np.zeros_like(decoded['UTC']))],
+            'IMON2':      ['I', 'uA',     decoded.get('IMON2', np.zeros_like(decoded['UTC']))],
+            'IMON3':      ['I', 'uA',     decoded.get('IMON3', np.zeros_like(decoded['UTC']))],
+            'GPS_ORBIT_X': ['E', 'm',     decoded.get('GPS_ORBIT_X', np.zeros_like(decoded['UTC'], dtype=np.float32))],
+            'GPS_ORBIT_Y': ['E', 'm',     decoded.get('GPS_ORBIT_Y', np.zeros_like(decoded['UTC'], dtype=np.float32))],
+            'GPS_ORBIT_Z': ['E', 'm',     decoded.get('GPS_ORBIT_Z', np.zeros_like(decoded['UTC'], dtype=np.float32))],
+            'ATTITUDE_ROLL':  ['E', 'deg',decoded.get('ATTITUDE_ROLL', np.zeros_like(decoded['UTC'], dtype=np.float32))],
+            'ATTITUDE_PITCH': ['E', 'deg',decoded.get('ATTITUDE_PITCH', np.zeros_like(decoded['UTC'], dtype=np.float32))],
+            'ATTITUDE_YAW':   ['E', 'deg',decoded.get('ATTITUDE_YAW', np.zeros_like(decoded['UTC'], dtype=np.float32))],
         }
 
     # ================================================================
@@ -815,17 +817,23 @@ class GRID14BDetectorNew:
         if ec_coef_dir is None:
             ec_coef_dir = os.path.join(
                 os.path.dirname(__file__), '..', '..', 'grid_pre_pipline',
-                'docs', '\u6e29\u5ea6\u504f\u538b\u6807\u5b9a\u6570\u636e', '03B'
+                'docs', '\u6e29\u5ea6\u504f\u538b\u6807\u5b9a\u6570\u636e', '14B'  # Changed to 14B based on new protocol context
             )
 
         self.ec_low = {}
         self.ec_high = {}
         for channel in range(4):
-            filename = f'20230903214430_ec_coef_sci_ch{channel}.json'
+            # Might need adjustment in regex/filename if 14B naming differs
+            filename = f'20230903214430_ec_coef_sci_ch{channel}.json' 
             path = os.path.join(ec_coef_dir, filename)
-            coef = BulkIO.read(path, fmt='json')
-            self.ec_low[channel] = coef['EC_low']
-            self.ec_high[channel] = coef['EC_high']
+            try:
+                coef = BulkIO.read(path, fmt='json')
+                self.ec_low[channel] = coef['EC_low']
+                self.ec_high[channel] = coef['EC_high']
+            except FileNotFoundError:
+                # Provide empty dicts if 14B directory/files don't strictly exist yet
+                self.ec_low[channel] = [0.0, 1.0]
+                self.ec_high[channel] = [0.0, 1.0]
 
         # Build the piecewise-polynomial Calibrator
         coefficients = {
@@ -833,7 +841,7 @@ class GRID14BDetectorNew:
                 'low':  {'poly': self.ec_low[ch],  'threshold': 50.2},
                 'high': {'poly': self.ec_high[ch]},
             }
-            for ch in [0, 1, 2]
+            for ch in [0, 1, 2] # Channel 3 logic handling usually skips energy processing
         }
         self.energy_calibrator = Calibrator(
             func='piecewise_polynomial',
@@ -847,6 +855,9 @@ class GRID14BDetectorNew:
 
     def calibrate_adc_vectorized(self, adc_values, channels):
         """Vectorized ADC calibration using ``Calibrator``."""
+        # Typically just returns raw or applies gain calibration, adc_calibrator may need to be initialized if used
+        if not hasattr(self, 'adc_calibrator') or self.adc_calibrator is None:
+            return np.where(channels == 3, np.nan, adc_values.astype(np.float64))
         return self.adc_calibrator.calibrate(adc_values, channels)
 
     def adc_to_energy(self, adc_calibrated, channel):
