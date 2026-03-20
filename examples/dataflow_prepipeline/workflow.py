@@ -2,13 +2,16 @@
 
 import os
 
+import numpy as np
+from astropy.io import fits
+
 from detectors_b import GRIDBDetectorNew
 
 import grid_pipeline as gp
 
 from pattern_api import (
     BulkIO,
-    # ElementWise,
+    ElementWise,
     # Aggregate,
     # GroupBy,
     # LookupTable,
@@ -24,10 +27,12 @@ from utils import (
     # create_spectrum_column,
     save_unpacked_data,
     # save_reconstructed_events,
-    # save_evt_data,
+    save_evt_data,
     # load_energy_edges,
     # create_detector
 )
+
+T_REF_ISOT = '2018-01-01T00:00:00.000'
 
 class PatternNodes():
     "常用的 ProcessNode 实例"
@@ -287,6 +292,192 @@ class PatternNodes():
                 })
             return gp.DataBatch(batch.id, results)
         return gp.ProcessNode("unpacked_data_saver", func)
+
+    # ================================================================
+    # Stage spectra: 能谱模式信息整理
+    #     通过 detector.unpack_packets 方法实现
+    # ================================================================
+
+    def spec_data_reader(self):
+        "读取 stage2 存储的数据文件中能谱模式的信息"
+        def func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Read unpacked SPECTRA data from FITS."""
+            results = []
+            for item in batch.data:
+                file_path = item
+                with fits.open(file_path) as hdu_list:
+                    spec_hdu = hdu_list['SPECTRA']
+                    data = {
+                        'utcs': np.array(spec_hdu.data['UTC'], dtype=np.uint32),
+                        'ts_refs': np.array(spec_hdu.data['TIMESTAMP_REF'], dtype=np.uint64),
+                        'ts_offsets': np.array(spec_hdu.data['TIMESTAMP_OFFSET'], dtype=np.uint64),
+                        'channels': np.array(spec_hdu.data['CHANNEL'], dtype=np.uint16),
+                        'event_nums': np.array(spec_hdu.data['EVENT_NUM'], dtype=np.uint32),
+                        'long_spectra': np.array(spec_hdu.data['LONG_SPECTRA'], dtype=np.uint16),
+                        'short_spectra': np.array(spec_hdu.data['SHORT_SPECTRA'], dtype=np.uint16)
+                    }
+                    results.append({
+                        'file_path': file_path,
+                        'data': data
+                    })
+            return gp.DataBatch(batch.id, results)
+        return gp.ProcessNode("spec_data_reader", func)
+
+    def data_deduplication(self):
+        "按照 (utc, channel, event_number) 的方式进行去重"
+        # TODO: 考虑是否需要提取出 pattern_api
+        def func(batch: gp.DataBatch) -> gp.DataBatch:
+            results = []
+            for item in batch.data:
+                data = item['data']
+                # 找出所有不重复的 (utc, channel, event_number) 编号
+                utcs = data['utcs']
+                channels = data['channels']
+                event_nums = data['event_nums']
+                keys = np.rec.fromarrays(
+                    [utcs, channels, event_nums],
+                    names='utc,channel,event_number'
+                )
+                _, unique_idx = np.unique(keys, return_index=True)
+                unique_idx = np.sort(unique_idx)
+                # 填充所有需要的数据
+                data_dedup = {
+                    'utcs': data['utcs'][unique_idx],
+                    'ts_refs': data['ts_refs'][unique_idx],
+                    'ts_offsets': data['ts_offsets'][unique_idx],
+                    'channels': data['channels'][unique_idx],
+                    'long_spectra': data['long_spectra'][unique_idx],
+                    'short_spectra': data['short_spectra'][unique_idx]
+                }
+                results.append({
+                    'file_path': item['file_path'],
+                    'data': data_dedup
+                })
+            return gp.DataBatch(batch.id, results)
+        return gp.ProcessNode("data_deduplication", func)
+
+    def utc_refiner(self):
+        "重建时间信息"
+        def func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Refine UTC timestamps using ElementWise."""
+            results = []
+            # TODO: 确认时间重建函数的表达式
+            utc_refine_op = ElementWise(
+                func=lambda utc, t_off, t_ref: utc + (t_off - t_ref) / self.detector.crystal_freq,
+                input_fields=['utcs', 'ts_offsets', 'ts_refs'],
+                output_field='utc_accurate',
+            )
+            for item in batch.data:
+                data = item['data']
+                utc_refine_op.apply(data)
+                data_new = {
+                    'utc_accurate': data['utc_accurate'],
+                    'channels': data['channels'],
+                    'long_spectra': data['long_spectra'],
+                    'short_spectra': data['short_spectra']
+                }
+                results.append({
+                    'file_path': item['file_path'],
+                    'data': data_new,
+                })
+            return gp.DataBatch(batch.id, results)
+        return gp.ProcessNode("utc_refiner", func)
+
+    def spec_organizer(self):
+        "把能谱数据组织为 short / long + 4 channel 的结构"
+        def func(batch: gp.DataBatch) -> gp.DataBatch:
+            results = []
+            for item in batch.data:
+                data = item['data']
+                organized = {'long': {}, 'short': {}}
+                # 按 channel 拆分
+                for ch in range(4):
+                    mask = data['channels'] == ch
+                    data_num = np.sum(mask)
+                    # 长时间细分辨率能谱
+                    organized['long'][f'c{ch}'] = {
+                        'counts': data['long_spectra'][mask],
+                        'time': data['utc_accurate'][mask] - 1,
+                        'endtime': data['utc_accurate'][mask],
+                        # TODO: 还需要对能量边界作校正, 下同
+                        'bounds': np.tile(self.detector.bin_edges_long[:-1], (data_num, 1))
+                    }
+                    # 短时间粗分辨率能谱
+                    short_spectra = data['short_spectra'][mask]
+                    short_counts = short_spectra.reshape(-1, self.detector.short_num)
+                    stn = self.detector.short_time_num
+                    utc = data['utc_accurate'][mask]
+                    base_time = utc[:, None] - 1
+                    short_time = (base_time + np.arange(stn) / stn).reshape(-1)
+                    short_endtime = (base_time + (np.arange(stn) + 1) / stn).reshape(-1)
+                    organized['short'][f'c{ch}'] = {
+                        'counts': short_counts,
+                        'time': np.array(short_time),
+                        'endtime': np.array(short_endtime),
+                        'bounds': np.tile(self.detector.bin_edges_short[:-1], (data_num, 1))
+                    }
+                results.append({
+                    'file_path': item['file_path'],
+                    'data': organized
+                })
+            return gp.DataBatch(batch.id, results)
+        return gp.ProcessNode("spec_organizer", func)
+
+    def spec_writer(self):
+        "按照 Fermi 格式保存 long/short spectra 到 FITS"
+        # TODO: 可以考虑分成两个节点
+        # TODO: 还需要补全 header 信息
+        def func(batch: gp.DataBatch) -> gp.DataBatch:
+            results = []
+            for item in batch.data:
+                data = item['data']
+                file_path = item['file_path']
+                basename = os.path.basename(file_path)
+                output_path = os.path.join(self.config.output_path, 'spectra')
+                mode2filename = {
+                    'long': '_cspec_',
+                    'short': '_ctime_'
+                }
+                for mode in ('long', 'short'):
+                    all_hdus = [fits.PrimaryHDU()]
+                    for ch in range(4):
+                        ch_data = data[mode][f'c{ch}']
+                        col_counts = fits.Column(
+                            name='COUNTS',
+                            format=f'{ch_data["counts"].shape[1]}I',
+                            array=ch_data['counts']
+                        )
+                        col_time = fits.Column(
+                            name='TIME',
+                            format='D',
+                            array=ch_data['time']
+                        )
+                        col_endtime = fits.Column(
+                            name='ENDTIME',
+                            format='D',
+                            array=ch_data['endtime']
+                        )
+                        col_bounds = fits.Column(
+                            name='BOUNDS',
+                            format=f'{ch_data["bounds"].shape[1]}E',
+                            array=ch_data['bounds']
+                        )
+                        hdu = fits.BinTableHDU.from_columns(
+                            [col_counts, col_time, col_endtime, col_bounds],
+                            name=f'SPECTRUM{ch}'
+                        )
+                        all_hdus.append(hdu)
+                    save_file_name = basename.replace('_unp_', mode2filename[mode])
+                    # TODO: 暂时借用保存 EVT data 的接口
+                    save_evt_data(all_hdus, output_path, save_file_name)
+                record_processed_file(file_path, self.config.get_reconstructor_log())
+                # TODO: 如果后续需要新的 stage, 可能需要修改传出的参数
+                results.append({
+                    'file_path': file_path,
+                    'output_path': output_path
+                })
+            return gp.DataBatch(batch.id, results)
+        return gp.ProcessNode("spec_writer", func)
 
 
 class Workflow():

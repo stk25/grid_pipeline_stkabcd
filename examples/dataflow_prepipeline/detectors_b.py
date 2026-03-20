@@ -124,6 +124,34 @@ class GRIDBDetectorNew(ABC):
         # 长周期与短周期的能谱区间个数
         self.long_num = 82
         self.short_num = 8
+        # 长周期与短周期的能谱区间边界
+        self.bin_edges_long = [
+            46, 102, 149, 153, 158,
+            163, 172, 177, 185, 191,
+            203, 211, 219, 231, 235,
+            241, 250, 265, 277, 284,
+            301, 308, 310, 321, 330,
+            332, 337, 342, 347, 352,
+            358, 361, 362, 366, 370,
+            373, 378, 380, 385, 388,
+            394, 397, 402, 407, 411,
+            424, 428, 433, 442, 455,
+            468, 479, 490, 515, 543,
+            558, 606, 651, 739, 851,
+            903, 1031, 1222, 1323, 1485,
+            1602, 1793, 1863, 1959, 2236,
+            2596, 2822, 2970, 3086, 3238,
+            3501, 3818, 4253, 5144, 11062,
+            13000, 15000, np.inf
+        ]
+        self.bin_edges_short = [
+            32, 149, 271, 367, 465, 1528, 2886, 5259, np.inf
+        ]
+        # 短周期每秒的时间区间个数
+        self.short_time_num = 20
+
+        # TODO: 确认 10B 的晶振频率与 11B 是否相同
+        self.crystal_freq = 99998665
 
         # 11B 相较于 10B 改变的部分
         timestamp_bytes = 8
@@ -259,6 +287,7 @@ class GRIDBDetectorNew(ABC):
             {'name': 'TIMESTAMP_REF',    'offset': 12, 'dtype': 'uint64_be'},
             {'name': 'TIMESTAMP_OFFSET', 'offset': 30, 'dtype': 'uint64_be'},
             {'name': 'CHANNEL',          'offset': 20, 'dtype': 'uint16_be'},
+            {'name': 'EVENT_NUM',        'offset': 22, 'dtype': 'uint32_be'},
             {'name': 'LONG_SPECTRA',     'offset': 38, 'dtype': 'uint16_be',
              'repeat': 82},
             {'name': 'SHORT_SPECTRA',    'offset': 202, 'dtype': 'uint16_be',
@@ -412,6 +441,7 @@ class GRIDBDetectorNew(ABC):
             'TIMESTAMP_REF':    ['K', '',   decoded['TIMESTAMP_REF']],
             'TIMESTAMP_OFFSET': ['J', '',   decoded['TIMESTAMP_OFFSET']],
             'CHANNEL':          ['I', '',   decoded['CHANNEL']],
+            'EVENT_NUM':        ['J', '',   decoded['EVENT_NUM']],
             'LONG_SPECTRA':     ['I', '',   decoded['LONG_SPECTRA']],
             'SHORT_SPECTRA':    ['I', '',   decoded['SHORT_SPECTRA']],
         }

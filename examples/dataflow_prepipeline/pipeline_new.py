@@ -124,7 +124,13 @@ class DataflowPipelineNew:
             # Bridge 1
             nodes.bridge("extract_to_unpack"),
             # Stage 2
-            nodes.packet_reader(), nodes.spec_unpacker(), nodes.unpacked_data_saver()
+            nodes.packet_reader(), nodes.spec_unpacker(), nodes.unpacked_data_saver(),
+            # Bridge 2
+            nodes.bridge("unpack_to_spectra"),
+            # Stage spectra
+            nodes.spec_data_reader(),
+            nodes.data_deduplication(), nodes.utc_refiner(),
+            nodes.spec_organizer(), nodes.spec_writer()
         ]
         workflow.build(all_nodes)
         self.workflow = workflow.workflow
