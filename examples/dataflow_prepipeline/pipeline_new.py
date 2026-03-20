@@ -438,6 +438,44 @@ class DataflowPipelineNew:
 
         spec_unpacker = gp.ProcessNode("spec_unpacker", spec_unpacker_func)
 
+        def highflux_50ms_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Unpack GRID-09 50ms high-flux packets using PacketDecoder."""
+            results = []
+            for item in batch.data:
+                packets_all_info = item['packets_all_info']
+                unpacked = item.get('unpacked_data_all_info', {})
+                if 'HIGHFLUX50MS' in packets_all_info:
+                    pkts = packets_all_info['HIGHFLUX50MS'][5]  # packets are at index 5
+                    if pkts:
+                        unpacked['HIGHFLUX50MS'] = detector.unpack_packets('HIGHFLUX50MS', pkts)
+                results.append({
+                    'file_path': item['file_path'],
+                    'packets_all_info': packets_all_info,
+                    'unpacked_data_all_info': unpacked,
+                })
+            return gp.DataBatch(batch.id, results)
+
+        highflux_50ms_unpacker = gp.ProcessNode("highflux_50ms_unpacker", highflux_50ms_unpacker_func)
+
+        def highflux_1s_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Unpack GRID-09 1s high-flux packets using PacketDecoder."""
+            results = []
+            for item in batch.data:
+                packets_all_info = item['packets_all_info']
+                unpacked = item.get('unpacked_data_all_info', {})
+                if 'HIGHFLUX1S' in packets_all_info:
+                    pkts = packets_all_info['HIGHFLUX1S'][5]  # packets are at index 5
+                    if pkts:
+                        unpacked['HIGHFLUX1S'] = detector.unpack_packets('HIGHFLUX1S', pkts)
+                results.append({
+                    'file_path': item['file_path'],
+                    'packets_all_info': packets_all_info,
+                    'unpacked_data_all_info': unpacked,
+                })
+            return gp.DataBatch(batch.id, results)
+
+        highflux_1s_unpacker = gp.ProcessNode("highflux_1s_unpacker", highflux_1s_unpacker_func)
+
         def hk_unpacker_func(batch: gp.DataBatch) -> gp.DataBatch:
             """Unpack HOUSEKEEPING packets using PacketDecoder."""
             results = []

@@ -473,19 +473,13 @@ class GRID09DetectorNew:
 
         # ── Protocol Parsers (Stage 1) ──────────────────────────────────
 
-        # Science packet: 512 bytes total (header+payload+tail+crc16)
+        # Science packet: 510 bytes total (header+payload+tail)
         self.tte_parser = ProtocolParser(
-            frame_pattern=b'\xAA\xBB\xCC.{504}\xDD\xEE\xFF.{2}',
-            frame_size=512,
+            frame_pattern=b'\xAA\xBB\xCC.{504}\xDD\xEE\xFF',
+            frame_size=510,
             header_spec={
                 'utc': {'offset': 14, 'size': 4, 'endian': 'big'},
                 'us_count0': {'offset': 4, 'size': 8, 'endian': 'big'},
-            },
-            crc={
-                'func': crc16_xmodem_nd,
-                'data_range': (0, 510),
-                'stored_offset': 510,
-                'stored_size': 2,
             },
             filters=[lambda h: h['utc'] != 0],
         )
@@ -501,6 +495,46 @@ class GRID09DetectorNew:
                 'func': crc16_xmodem_nd,
                 'data_range': (0, 496),
                 'stored_offset': 496,
+                'stored_size': 2,
+            },
+            filters=[lambda h: h['utc'] != 0],
+        )
+
+        # High Flux 50ms packet: 510 bytes (8 energy bins, 60 time bins)
+        self.highflux_50ms_parser = ProtocolParser(
+            frame_pattern=b'\x1A\x2B\x3C.{502}\x4D\x5E\x6F',
+            frame_size=510,
+            header_spec={
+                'utc': {'offset': 12, 'size': 4, 'endian': 'big'},
+                'pps': {'offset': 16, 'size': 8, 'endian': 'big'},
+                'usc': {'offset': 4, 'size': 8, 'endian': 'big'},
+                'channel': {'offset': 3, 'size': 1, 'endian': 'big'},
+                'validbin': {'offset': 504, 'size': 1, 'endian': 'big'},
+            },
+            crc={
+                'func': crc16_xmodem_nd,
+                'data_range': (0, 508),
+                'stored_offset': 508,
+                'stored_size': 2,
+            },
+            filters=[lambda h: h['utc'] != 0],
+        )
+
+        # High Flux 1s packet: 510 bytes (80 energy bins, 5 time bins)
+        self.highflux_1s_parser = ProtocolParser(
+            frame_pattern=b'\xA1\xB2\xC3.{502}\xD4\xE5\xF6',
+            frame_size=510,
+            header_spec={
+                'utc': {'offset': 12, 'size': 4, 'endian': 'big'},
+                'pps': {'offset': 16, 'size': 8, 'endian': 'big'},
+                'usc': {'offset': 4, 'size': 8, 'endian': 'big'},
+                'channel': {'offset': 3, 'size': 1, 'endian': 'big'},
+                'validbin': {'offset': 504, 'size': 1, 'endian': 'big'},
+            },
+            crc={
+                'func': crc16_xmodem_nd,
+                'data_range': (0, 508),
+                'stored_offset': 508,
                 'stored_size': 2,
             },
             filters=[lambda h: h['utc'] != 0],
@@ -640,8 +674,38 @@ class GRID09DetectorNew:
         valid_frame_data['EVENTS'] = [utcs, timestamps, packets, 512]
 
     def find_and_classify_spec_frames(self, data_sci: bytes, valid_frame_data: dict):
-        """GRID-09 spectra/high-flux packets are excluded in current scope."""
-        return
+        """Find GRID-09 high-flux packets (both 50ms and 1s modes)."""
+        # Initialize empty arrays for high-flux packets
+        valid_frame_data['HIGHFLUX50MS'] = [[], [], [], [], [], [], 510]
+        valid_frame_data['HIGHFLUX1S'] = [[], [], [], [], [], [], 510]
+        
+        # Try to parse 50ms high-flux packets (may fail if no such packets)
+        try:
+            results_50ms = self.highflux_50ms_parser.parse_batch(data_sci)
+            if results_50ms:
+                utcs = [r['headers']['utc'] for r in results_50ms]
+                pps = [r['headers']['pps'] for r in results_50ms]
+                usc = [r['headers']['usc'] for r in results_50ms]
+                channel = [r['headers']['channel'] for r in results_50ms]
+                validbin = [r['headers']['validbin'] for r in results_50ms]
+                packets = [r['frame'] for r in results_50ms]
+                valid_frame_data['HIGHFLUX50MS'] = [utcs, pps, usc, channel, validbin, packets, 510]
+        except Exception:
+            pass
+        
+        # Try to parse 1s high-flux packets (may fail if no such packets)
+        try:
+            results_1s = self.highflux_1s_parser.parse_batch(data_sci)
+            if results_1s:
+                utcs = [r['headers']['utc'] for r in results_1s]
+                pps = [r['headers']['pps'] for r in results_1s]
+                usc = [r['headers']['usc'] for r in results_1s]
+                channel = [r['headers']['channel'] for r in results_1s]
+                validbin = [r['headers']['validbin'] for r in results_1s]
+                packets = [r['frame'] for r in results_1s]
+                valid_frame_data['HIGHFLUX1S'] = [utcs, pps, usc, channel, validbin, packets, 510]
+        except Exception:
+            pass
 
     def find_and_handle_hk_frames(self, data_hk: bytes, valid_frame_data: dict):
         """Find GRID-09 housekeeping packets."""
@@ -702,6 +766,10 @@ class GRID09DetectorNew:
             return self._unpack_events(raw_packets)
         if packet_type == 'HOUSEKEEPING':
             return self._unpack_hk(raw_packets)
+        if packet_type == 'HIGHFLUX50MS':
+            return self._unpack_highflux_50ms(raw_packets)
+        if packet_type == 'HIGHFLUX1S':
+            return self._unpack_highflux_1s(raw_packets)
         if packet_type == 'SPECTRA':
             return {}
         raise ValueError(f"Unknown packet type: {packet_type}")
@@ -821,6 +889,193 @@ class GRID09DetectorNew:
             'MCU_TEMP': ['I', 'raw', decoded['MCU_TEMP'].astype(np.uint16)],
             'UTC_PPS': ['K', '', decoded['UTC_PPS'].astype(np.uint64)],
             'PPS_USC': ['K', '', decoded['PPS_USC'].astype(np.uint64)],
+        }
+
+    def _unpack_highflux_50ms(self, raw_packets) -> dict:
+        """Unpack GRID-09 50ms high-flux packets.
+        
+        Each packet contains:
+        - Header: channel (1B), usc (8B), utc (4B), pps (8B)
+        - Data: 60 time bins, each with 8 energy bins (1B each)
+        - Footer: validbin (1B), CRC16 (2B)
+        """
+        if not raw_packets:
+            return {
+                'UTC': ['J', 's', np.array([], dtype=np.uint32)],
+                'USC': ['K', '', np.array([], dtype=np.uint64)],
+                'PPS': ['K', '', np.array([], dtype=np.uint64)],
+                'CHANNEL': ['I', '', np.array([], dtype=np.uint16)],
+                'VALIDBIN': ['I', '', np.array([], dtype=np.uint16)],
+                'SPEC': ['I', '', np.array([], dtype=np.uint16)],
+                'COUNT': ['D', '', np.array([], dtype=np.float64)],
+            }
+
+        # Decode headers
+        headers = PacketDecoder(field_spec=[
+            {'name': 'CHANNEL', 'offset': 3, 'dtype': 'uint8'},
+            {'name': 'USC', 'offset': 4, 'dtype': 'uint64_be'},
+            {'name': 'UTC', 'offset': 12, 'dtype': 'uint32_be'},
+            {'name': 'PPS', 'offset': 16, 'dtype': 'uint64_be'},
+            {'name': 'VALIDBIN', 'offset': 504, 'dtype': 'uint8'},
+        ]).decode(raw_packets)
+
+        # Stack packets into 2D array for vectorized access
+        n_pkts = len(raw_packets)
+        all_data = np.array([np.frombuffer(pkt, dtype=np.uint8) for pkt in raw_packets])
+
+        # Extract spectrum data (60 time bins x 8 energy bins per packet)
+        # Each time bin is 8 bytes, starting at offset 24
+        max_time_bins = 60
+        max_energy_bins = 8
+        spec_shape = (n_pkts, max_time_bins, max_energy_bins)
+        spec_data = all_data[:, 24:24 + max_time_bins * max_energy_bins].reshape(spec_shape)
+
+        # Build output arrays
+        utc_list = []
+        usc_list = []
+        pps_list = []
+        channel_list = []
+        validbin_list = []
+        spec_list = []
+        count_list = []
+
+        for i in range(n_pkts):
+            channel = headers['CHANNEL'][i]
+            usc_base = headers['USC'][i]
+            utc = headers['UTC'][i]
+            pps = headers['PPS'][i]
+            validbin = headers['VALIDBIN'][i]
+
+            # Process each valid time bin
+            for j in range(validbin):
+                # Calculate USC for this time bin
+                usc = usc_base + int(j * 0.05 * self.crystal_freq)
+
+                # Extract spectrum for this time bin
+                spec = spec_data[i, j, :]
+                count = int(spec.sum())
+
+                utc_list.append(utc)
+                usc_list.append(usc)
+                pps_list.append(pps)
+                channel_list.append(channel)
+                validbin_list.append(validbin)
+                spec_list.append(spec)
+                count_list.append(count)
+
+            # Fill remaining time bins with zeros
+            for j in range(validbin, max_time_bins):
+                utc_list.append(0)
+                usc_list.append(0)
+                pps_list.append(0)
+                channel_list.append(100)  # Invalid channel marker
+                validbin_list.append(validbin)
+                spec_list.append(np.zeros(max_energy_bins, dtype=np.uint16))
+                count_list.append(0.0)
+
+        return {
+            'UTC': ['J', 's', np.array(utc_list, dtype=np.uint32)],
+            'USC': ['K', '', np.array(usc_list, dtype=np.uint64)],
+            'PPS': ['K', '', np.array(pps_list, dtype=np.uint64)],
+            'CHANNEL': ['I', '', np.array(channel_list, dtype=np.uint16)],
+            'VALIDBIN': ['I', '', np.array(validbin_list, dtype=np.uint16)],
+            'SPEC': ['I', '', np.array(spec_list, dtype=np.uint16)],
+            'COUNT': ['D', '', np.array(count_list, dtype=np.float64)],
+        }
+
+    def _unpack_highflux_1s(self, raw_packets) -> dict:
+        """Unpack GRID-09 1s high-flux packets.
+        
+        Each packet contains:
+        - 5 time bins, each with:
+          - Header: usc (8B), utc (4B), pps (8B)
+          - Data: 80 energy bins (1B each)
+        - Footer: validbin (1B), CRC16 (2B)
+        """
+        if not raw_packets:
+            return {
+                'UTC': ['J', 's', np.array([], dtype=np.uint32)],
+                'USC': ['K', '', np.array([], dtype=np.uint64)],
+                'PPS': ['K', '', np.array([], dtype=np.uint64)],
+                'CHANNEL': ['I', '', np.array([], dtype=np.uint16)],
+                'VALIDBIN': ['I', '', np.array([], dtype=np.uint16)],
+                'SPEC': ['I', '', np.array([], dtype=np.uint16)],
+                'COUNT': ['D', '', np.array([], dtype=np.float64)],
+            }
+
+        # Decode headers
+        headers = PacketDecoder(field_spec=[
+            {'name': 'CHANNEL', 'offset': 3, 'dtype': 'uint8'},
+            {'name': 'VALIDBIN', 'offset': 504, 'dtype': 'uint8'},
+        ]).decode(raw_packets)
+
+        # Stack packets into 2D array for vectorized access
+        n_pkts = len(raw_packets)
+        all_data = np.array([np.frombuffer(pkt, dtype=np.uint8) for pkt in raw_packets])
+
+        # Extract spectrum data (5 time bins x 80 energy bins per packet)
+        # Each time bin is 100 bytes: usc(8) + utc(4) + pps(8) + spec(80)
+        max_time_bins = 5
+        max_energy_bins = 80
+        bin_size = 100
+        spec_shape = (n_pkts, max_time_bins, max_energy_bins)
+        
+        # Extract all time bin data
+        bin_data = all_data[:, 24:24 + max_time_bins * bin_size].reshape(n_pkts, max_time_bins, bin_size)
+        spec_data = bin_data[:, :, 20:20 + max_energy_bins]
+
+        # Extract time info for each bin
+        usc_data = (bin_data[:, :, 0:8].view(dtype=np.uint64).reshape(n_pkts, max_time_bins))
+        utc_data = (bin_data[:, :, 8:12].view(dtype=np.uint32).reshape(n_pkts, max_time_bins))
+        pps_data = (bin_data[:, :, 12:20].view(dtype=np.uint64).reshape(n_pkts, max_time_bins))
+
+        # Build output arrays
+        utc_list = []
+        usc_list = []
+        pps_list = []
+        channel_list = []
+        validbin_list = []
+        spec_list = []
+        count_list = []
+
+        for i in range(n_pkts):
+            channel = headers['CHANNEL'][i]
+            validbin = headers['VALIDBIN'][i]
+
+            # Process each valid time bin
+            for j in range(validbin):
+                usc = usc_data[i, j]
+                utc = utc_data[i, j]
+                pps = pps_data[i, j]
+                spec = spec_data[i, j, :]
+                count = int(spec.sum())
+
+                utc_list.append(utc)
+                usc_list.append(usc)
+                pps_list.append(pps)
+                channel_list.append(channel)
+                validbin_list.append(validbin)
+                spec_list.append(spec)
+                count_list.append(count)
+
+            # Fill remaining time bins with zeros
+            for j in range(validbin, max_time_bins):
+                utc_list.append(0)
+                usc_list.append(0)
+                pps_list.append(0)
+                channel_list.append(100)  # Invalid channel marker
+                validbin_list.append(validbin)
+                spec_list.append(np.zeros(max_energy_bins, dtype=np.uint16))
+                count_list.append(0.0)
+
+        return {
+            'UTC': ['J', 's', np.array(utc_list, dtype=np.uint32)],
+            'USC': ['K', '', np.array(usc_list, dtype=np.uint64)],
+            'PPS': ['K', '', np.array(pps_list, dtype=np.uint64)],
+            'CHANNEL': ['I', '', np.array(channel_list, dtype=np.uint16)],
+            'VALIDBIN': ['I', '', np.array(validbin_list, dtype=np.uint16)],
+            'SPEC': ['I', '', np.array(spec_list, dtype=np.uint16)],
+            'COUNT': ['D', '', np.array(count_list, dtype=np.float64)],
         }
 
     # ================================================================
