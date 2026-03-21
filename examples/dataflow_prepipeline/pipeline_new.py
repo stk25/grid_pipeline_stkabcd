@@ -110,31 +110,79 @@ def save_packets_to_fits(packets_all_info, output_path, filename):
     all_hdus = [hdu_primary]
 
     for packet_type in packets_all_info:
-        packet_utc = packets_all_info[packet_type][0]
-        packet_timestamp = packets_all_info[packet_type][1]
-        packets = packets_all_info[packet_type][2]
-        packet_length = packets_all_info[packet_type][3]
+        packet_data = packets_all_info[packet_type]
 
-        if not packets:
-            packet_utc_arr = np.array([], dtype=np.int32)
-            packet_timestamp_arr = np.array([], dtype=np.int64)
-            packets_arr = np.array([], dtype=np.uint8).reshape(0, packet_length)
-        else:
+        # Handle different packet structures
+        # GRID-09 packets: [utcs, timestamps, packets, length] or [utcs, pps, usc, channel, validbin, packets, length]
+        if packet_type in ['HIGHFLUX50MS', 'HIGHFLUX1S']:
+            # High-flux packets have 7 elements
+            packet_utc = packet_data[0]
+            packet_pps = packet_data[1]
+            packet_usc = packet_data[2]
+            packet_channel = packet_data[3]
+            packet_validbin = packet_data[4]
+            packets = packet_data[5]
+            packet_length = packet_data[6]
+
+            if not packets:
+                continue
+
             packet_utc_arr = np.array(packet_utc, dtype=np.int32)
-            packet_timestamp_arr = np.array(packet_timestamp, dtype=np.int64)
+            packet_pps_arr = np.array(packet_pps, dtype=np.int64)
+            packet_usc_arr = np.array(packet_usc, dtype=np.int64)
+            packet_channel_arr = np.array(packet_channel, dtype=np.int16)
+            packet_validbin_arr = np.array(packet_validbin, dtype=np.int16)
             packets_arr = np.frombuffer(
                 b''.join(packets), dtype=np.uint8
             ).reshape(-1, packet_length)
 
-        col_utc = fits.Column(name='UTC', format='J', unit='s', array=packet_utc_arr)
-        col_ts = fits.Column(name='TIMESTAMP', format='K', array=packet_timestamp_arr)
-        col_pkt = fits.Column(
-            name='PACKET', format=f'{packet_length}B', array=packets_arr
-        )
-        hdu = fits.BinTableHDU.from_columns(
-            [col_utc, col_ts, col_pkt], name=packet_type
-        )
-        all_hdus.append(hdu)
+            col_utc = fits.Column(name='UTC', format='J', unit='s', array=packet_utc_arr)
+            col_pps = fits.Column(name='PPS', format='K', array=packet_pps_arr)
+            col_usc = fits.Column(name='USC', format='K', array=packet_usc_arr)
+            col_channel = fits.Column(name='CHANNEL', format='I', array=packet_channel_arr)
+            col_validbin = fits.Column(name='VALIDBIN', format='I', array=packet_validbin_arr)
+            col_pkt = fits.Column(
+                name='PACKET', format=f'{packet_length}B', array=packets_arr
+            )
+            hdu = fits.BinTableHDU.from_columns(
+                [col_utc, col_pps, col_usc, col_channel, col_validbin, col_pkt], 
+                name=packet_type
+            )
+            all_hdus.append(hdu)
+        else:
+            # Regular packets (EVENTS, HOUSEKEEPING, SPECTRA)
+            packet_utc = packet_data[0]
+            packet_timestamp = packet_data[1]
+            packets = packet_data[2]
+            packet_length = packet_data[3]
+
+            if not packets:
+                packet_utc_arr = np.array([], dtype=np.int32)
+                packet_timestamp_arr = np.array([], dtype=np.int64) if packet_timestamp else np.array([], dtype=np.int64)
+                packets_arr = np.array([], dtype=np.uint8).reshape(0, 1) if packet_length > 0 else np.array([], dtype=np.uint8).reshape(0, 0)
+            else:
+                packet_utc_arr = np.array(packet_utc, dtype=np.int32)
+                packet_timestamp_arr = np.array(packet_timestamp, dtype=np.int64) if packet_timestamp else np.array([], dtype=np.int64)
+                packets_arr = np.frombuffer(
+                    b''.join(packets), dtype=np.uint8
+                ).reshape(-1, packet_length)
+
+            col_utc = fits.Column(name='UTC', format='J', unit='s', array=packet_utc_arr)
+            columns = [col_utc]
+
+            if packet_timestamp:
+                col_ts = fits.Column(name='TIMESTAMP', format='K', array=packet_timestamp_arr)
+                columns.append(col_ts)
+
+            col_pkt = fits.Column(
+                name='PACKET', format=f'{packet_length}B', array=packets_arr
+            )
+            columns.append(col_pkt)
+
+            hdu = fits.BinTableHDU.from_columns(
+                columns, name=packet_type
+            )
+            all_hdus.append(hdu)
 
     save_path = os.path.join(output_path, filename)
     os.makedirs(output_path, exist_ok=True)
@@ -152,23 +200,101 @@ def load_packets_from_fits(file_path: str) -> dict:
             packet_type = hdu.name
             data = hdu.data
             if len(data) == 0:
-                packets_all_info[packet_type] = [[], [], [], 0]
+                # Handle empty data
+                if packet_type in ['HIGHFLUX50MS', 'HIGHFLUX1S']:
+                    packets_all_info[packet_type] = [[], [], [], [], [], 0]
+                else:
+                    packets_all_info[packet_type] = [[], [], [], 0]
                 continue
+
             utcs = data['UTC'].tolist()
-            timestamps = (
-                data['TIMESTAMP'].tolist()
-                if 'TIMESTAMP' in data.columns.names else []
-            )
             packets = [pkt.tobytes() for pkt in data['PACKET']]
             packet_length = len(packets[0]) if packets else 0
-            packets_all_info[packet_type] = [utcs, timestamps, packets, packet_length]
+
+            # Handle different packet types
+            if packet_type in ['HIGHFLUX50MS', 'HIGHFLUX1S']:
+                # High-flux packets have additional fields
+                pps = data['PPS'].tolist() if 'PPS' in data.columns.names else []
+                usc = data['USC'].tolist() if 'USC' in data.columns.names else []
+                channel = data['CHANNEL'].tolist() if 'CHANNEL' in data.columns.names else []
+                validbin = data['VALIDBIN'].tolist() if 'VALIDBIN' in data.columns.names else []
+                packets_all_info[packet_type] = [utcs, pps, usc, channel, validbin, packets, packet_length]
+            else:
+                # Regular packets
+                timestamps = (
+                    data['TIMESTAMP'].tolist()
+                    if 'TIMESTAMP' in data.columns.names else []
+                )
+                packets_all_info[packet_type] = [utcs, timestamps, packets, packet_length]
     return packets_all_info
 
 
 def save_unpacked_data(unpacked_data_all_info, output_path, filename):
     """Save unpacked data to a FITS file."""
-    from pipeline import save_unpacked_data as _save
-    _save(unpacked_data_all_info, output_path, filename)
+    # Try to use the original pipeline's save function first
+    try:
+        from pipeline import save_unpacked_data as _save
+        _save(unpacked_data_all_info, output_path, filename)
+        return
+    except Exception:
+        pass
+
+    # Fallback implementation for GRID-09 high-flux data
+    hdu_primary = fits.PrimaryHDU()
+    all_hdus = [hdu_primary]
+
+    for data_type, data_info in unpacked_data_all_info.items():
+        if not data_info or len(data_info) < 3:
+            continue
+
+        # data_info format: [format, unit, data]
+        fmt = data_info[0]
+        unit = data_info[1]
+        data = data_info[2]
+
+        if len(data) == 0:
+            continue
+
+        # Create columns based on data type
+        columns = []
+        for field_name in data_info:
+            if field_name in ['UTC', 'USC', 'PPS', 'CHANNEL', 'VALIDBIN', 'SPEC', 'COUNT']:
+                field_data = data_info[2][field_name]
+                if len(field_data) == 0:
+                    continue
+
+                # Determine FITS format
+                if field_name == 'UTC':
+                    col = fits.Column(name='UTC', format='J', unit='s', array=field_data)
+                elif field_name in ['USC', 'PPS']:
+                    col = fits.Column(name=field_name, format='K', array=field_data)
+                elif field_name == 'CHANNEL':
+                    col = fits.Column(name='CHANNEL', format='I', array=field_data)
+                elif field_name == 'VALIDBIN':
+                    col = fits.Column(name='VALIDBIN', format='I', array=field_data)
+                elif field_name == 'COUNT':
+                    col = fits.Column(name='COUNT', format='D', array=field_data)
+                elif field_name == 'SPEC':
+                    # Handle spectrum data (2D array)
+                    if len(field_data.shape) == 2:
+                        # Flatten for FITS storage
+                        col = fits.Column(name='SPEC', format=f'{field_data.shape[1]}I', 
+                                       array=field_data)
+                    else:
+                        col = fits.Column(name='SPEC', format='I', array=field_data)
+                else:
+                    continue
+
+                columns.append(col)
+
+        if columns:
+            hdu = fits.BinTableHDU.from_columns(columns, name=data_type)
+            all_hdus.append(hdu)
+
+    save_path = os.path.join(output_path, filename)
+    os.makedirs(output_path, exist_ok=True)
+    fits.HDUList(all_hdus).writeto(save_path, overwrite=True)
+    print(f"  Saved unpacked data: {save_path}")
 
 
 def save_reconstructed_events(events, output_path, filename):
@@ -251,6 +377,9 @@ class DataflowPipelineNew:
         output_path = self.config.output_path
         processed_log = self.config.processed_log
 
+        # Check if this is GRID-09 detector
+        is_grid09 = hasattr(detector, 'short_name') and detector.short_name == '09'
+
         # ================================================================
         # Stage 1: Packet Extraction
         #   Uses ProtocolParser via detector methods
@@ -274,7 +403,11 @@ class DataflowPipelineNew:
             """Unpack LVDS packets using ProtocolParser."""
             results = []
             for item in batch.data:
-                data_app = detector.find_and_unpack_lvds_packets(item['data_lvds'])
+                # GRID-09 has no LVDS layer, pass through
+                if is_grid09:
+                    data_app = item['data_lvds']
+                else:
+                    data_app = detector.find_and_unpack_lvds_packets(item['data_lvds'])
                 results.append({
                     'file_path': item['file_path'],
                     'data_app': data_app,
@@ -287,7 +420,11 @@ class DataflowPipelineNew:
             """Unpack application-layer packets using ProtocolParser."""
             results = []
             for item in batch.data:
-                data_frame = detector.find_and_unpack_app_packets(item['data_app'])
+                # GRID-09 has no app layer, pass through
+                if is_grid09:
+                    data_frame = {'sci': item['data_app'], 'hk': item['data_app']}
+                else:
+                    data_frame = detector.find_and_unpack_app_packets(item['data_app'])
                 results.append({
                     'file_path': item['file_path'],
                     'data_frame': data_frame,

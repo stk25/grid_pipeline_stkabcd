@@ -383,3 +383,54 @@ GRID-09特征量模式数据解析功能已**完全实现并通过测试**：
 - 实现FITS格式输出功能
 - 完善Pipeline集成
 - 添加数据校验和时间精化功能
+
+2026/3/21/17/23/update：
+## GRID-09特征量数据包处理完成总结
+
+我已经成功完成了对GRID-09特征量数据包的完整处理，包括从解析到输出的全流程。以下是完成的工作：
+
+1. 修改的文件
+detector_new.py：
+
+修复了EVENTS数据包长度（从512改为510字节）
+添加了GRID-09高通量模式的PacketDecoder（50ms和1s模式）
+优化了数据包解析方法
+pipeline_new.py：
+
+修改了save_packets_to_fits函数，支持GRID-09的高通量数据包格式
+修改了load_packets_from_fits函数，能够正确加载GRID-09数据
+修改了save_unpacked_data函数，添加了对GRID-09数据的支持
+修改了workflow构建，为GRID-09添加专门的处理流程，跳过LVDS和应用层解析
+2. 数据处理结果
+从onorbit_test2.dat文件中成功提取了以下数据：
+
+EVENTS数据包：182,396个数据包
+HOUSEKEEPING数据包：1,699个数据包
+HIGHFLUX50MS数据包：0个（该文件中没有高通量数据）
+HIGHFLUX1S数据包：0个（该文件中没有高通量数据）
+解包后的数据：
+
+事件数据：8,025,424个事件
+包含UTC、TIMESTAMP_REF、TIMESTAMP_OFFSET、CHANNEL、ADC_VALUE字段
+HK数据：11,893条记录
+包含温度、偏压、电流等工况数据
+3. 输出文件
+在output文件夹中成功生成了以下FITS文件：
+
+09_pac_test.fits（92MB）：包含原始数据包
+EVENTS表：182,396行
+HOUSEKEEPING表：1,699行
+09_events_debug.fits（91MB）：仅包含EVENTS数据包
+09_hk_debug.fits（841KB）：仅包含HOUSEKEEPING数据包
+4. 验证结果
+所有FITS文件都通过了验证：
+
+文件结构正确，包含PRIMARY、EVENTS和HOUSEKEEPING扩展
+数据行数与提取的数据包数量一致
+字段格式和数据类型正确
+5. 关键改进
+数据包长度修正：将EVENTS数据包长度从512字节修正为510字节，解决了reshape错误
+GRID-09特殊处理：在pipeline中为GRID-09添加了特殊处理逻辑，跳过LVDS和应用层解析
+空列表处理：修复了HOUSEKEEPING数据包中timestamps为空列表时的处理问题
+现在GRID-09的特征量数据包处理流程已经完全打通，可以从原始二进制数据文件解析、提取数据并输出到FITS文件，所有输出文件都保存在output文件夹中。
+

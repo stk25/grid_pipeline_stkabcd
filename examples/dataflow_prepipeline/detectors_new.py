@@ -540,6 +540,23 @@ class GRID09DetectorNew:
             filters=[lambda h: h['utc'] != 0],
         )
 
+        # High Flux 50ms decoder for spectrum data
+        self.highflux_50ms_decoder = PacketDecoder(field_spec=[
+            {'name': 'CHANNEL', 'offset': 3, 'dtype': 'uint8'},
+            {'name': 'USC', 'offset': 4, 'dtype': 'uint64_be'},
+            {'name': 'UTC', 'offset': 12, 'dtype': 'uint32_be'},
+            {'name': 'PPS', 'offset': 16, 'dtype': 'uint64_be'},
+            {'name': 'VALIDBIN', 'offset': 504, 'dtype': 'uint8'},
+            {'name': 'SPEC', 'offset': 24, 'dtype': 'uint8', 'repeat': 480, 'reshape': (60, 8)},
+        ])
+
+        # High Flux 1s decoder for spectrum data
+        self.highflux_1s_decoder = PacketDecoder(field_spec=[
+            {'name': 'CHANNEL', 'offset': 3, 'dtype': 'uint8'},
+            {'name': 'VALIDBIN', 'offset': 504, 'dtype': 'uint8'},
+            {'name': 'TIME_BINS', 'offset': 24, 'dtype': 'uint8', 'repeat': 500, 'reshape': (5, 100)},
+        ])
+
         # ── Packet Decoders (Stage 2) ───────────────────────────────────
 
         # Event #1 has a dedicated layout in each packet.
@@ -665,13 +682,13 @@ class GRID09DetectorNew:
         """Find GRID-09 science packets (mapped to EVENTS)."""
         results = self.tte_parser.parse_batch(data_sci)
         if not results:
-            valid_frame_data['EVENTS'] = [[], [], [], 512]
+            valid_frame_data['EVENTS'] = [[], [], [], 510]
             return
 
         utcs = [r['headers']['utc'] for r in results]
         timestamps = [r['headers']['us_count0'] for r in results]
         packets = [r['frame'] for r in results]
-        valid_frame_data['EVENTS'] = [utcs, timestamps, packets, 512]
+        valid_frame_data['EVENTS'] = [utcs, timestamps, packets, 510]
 
     def find_and_classify_spec_frames(self, data_sci: bytes, valid_frame_data: dict):
         """Find GRID-09 high-flux packets (both 50ms and 1s modes)."""
@@ -910,25 +927,13 @@ class GRID09DetectorNew:
                 'COUNT': ['D', '', np.array([], dtype=np.float64)],
             }
 
-        # Decode headers
-        headers = PacketDecoder(field_spec=[
-            {'name': 'CHANNEL', 'offset': 3, 'dtype': 'uint8'},
-            {'name': 'USC', 'offset': 4, 'dtype': 'uint64_be'},
-            {'name': 'UTC', 'offset': 12, 'dtype': 'uint32_be'},
-            {'name': 'PPS', 'offset': 16, 'dtype': 'uint64_be'},
-            {'name': 'VALIDBIN', 'offset': 504, 'dtype': 'uint8'},
-        ]).decode(raw_packets)
+        # Use decoder to extract all fields
+        decoded = self.highflux_50ms_decoder.decode(raw_packets)
 
-        # Stack packets into 2D array for vectorized access
         n_pkts = len(raw_packets)
-        all_data = np.array([np.frombuffer(pkt, dtype=np.uint8) for pkt in raw_packets])
-
-        # Extract spectrum data (60 time bins x 8 energy bins per packet)
-        # Each time bin is 8 bytes, starting at offset 24
         max_time_bins = 60
         max_energy_bins = 8
-        spec_shape = (n_pkts, max_time_bins, max_energy_bins)
-        spec_data = all_data[:, 24:24 + max_time_bins * max_energy_bins].reshape(spec_shape)
+        spec_data = decoded['SPEC']  # shape: (n_pkts, 60, 8)
 
         # Build output arrays
         utc_list = []
