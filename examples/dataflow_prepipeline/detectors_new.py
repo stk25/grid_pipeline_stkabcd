@@ -640,6 +640,15 @@ class GRID14BDetectorNew:
             {'name': 'ATTITUDE_YAW',   'offset': 160, 'dtype': 'float32_be'},
         ])
 
+        # ── Calibrators (Stage 3) ──────────────────────────────────────
+
+        self.adc_calibrator = Calibrator(
+            func='identity_with_mask',
+            coefficients={0: 'passthrough', 1: 'passthrough',
+                          2: 'passthrough', 3: 'nan'},
+            channel_field='CHANNEL',
+        )
+
         # Energy calibrator is configured after ec_coef loading
         self.energy_calibrator = None
 
@@ -762,13 +771,13 @@ class GRID14BDetectorNew:
     def _unpack_events(self, raw_packets) -> dict:
         decoded = self.event_decoder.decode(raw_packets)
         # Compute derived field: ADC_VALUE = ADC_MAX - ADC_BASE
-        adc_value = decoded['ADC_MAX'].astype(np.int32) - decoded['ADC_BASE']
+        adc_value = decoded['ADC_MAX'].astype(np.int32) - decoded['ADC_BASE'].astype(np.int32)
         return {
             'UTC':              ['J', 's',  decoded['UTC']],
             'TIMESTAMP_REF':    ['K', 'us', decoded['TIMESTAMP_FOR_PPS']],
             'TIMESTAMP_OFFSET': ['J', 'us', decoded['EVENT_TIMESTAMP']],
             'CHANNEL':          ['I', '',   decoded['CHANNEL']],
-            'ADC_VALUE':        ['J', '',   adc_value],
+            'ADC_VALUE':        ['I', '',   adc_value],
         }
 
     def _unpack_spectra(self, raw_packets) -> dict:
@@ -855,10 +864,10 @@ class GRID14BDetectorNew:
 
     def calibrate_adc_vectorized(self, adc_values, channels):
         """Vectorized ADC calibration using ``Calibrator``."""
-        # Typically just returns raw or applies gain calibration, adc_calibrator may need to be initialized if used
-        if not hasattr(self, 'adc_calibrator') or self.adc_calibrator is None:
-            return np.where(channels == 3, np.nan, adc_values.astype(np.float64))
-        return self.adc_calibrator.calibrate(adc_values, channels)
+        if self.adc_calibrator is not None:
+            return self.adc_calibrator.calibrate(adc_values, channels)
+        # Fallback: simple passthrough with channel 3 masking
+        return np.where(channels == 3, np.nan, adc_values.astype(np.float64))
 
     def adc_to_energy(self, adc_calibrated, channel):
         """Single-value ADC-to-energy conversion."""

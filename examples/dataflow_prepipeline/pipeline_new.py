@@ -38,6 +38,7 @@ except ImportError:
     gp = None
 
 from detectors_new import GRID11BDetectorNew
+from detectors_new import GRID14BDetectorNew
 from pattern_api import (
     BulkIO,
     ElementWise,
@@ -198,7 +199,10 @@ def create_detector(detector_type: str):
     """Factory function to create detector instances."""
     if detector_type == '11B':
         return GRID11BDetectorNew()
-    raise ValueError(f"Unknown detector type: {detector_type}")
+    elif detector_type == '14B':
+        return GRID14BDetectorNew()
+    else:
+        raise ValueError(f"Unknown detector type: {detector_type}")
 
 
 # ============================================================================
