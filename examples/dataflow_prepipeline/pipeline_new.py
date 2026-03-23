@@ -471,8 +471,19 @@ class DataflowPipelineNew:
                     base_name = basename.split('.')[0] if '.' in basename else basename
                     output_filename = f"{detector.short_name}_unp_{base_name}.fits"
                 unpacked_output_path = os.path.join(output_path, 'unpacked_data')
+                # Ensure empty EVENTS extension exists so downstream readers
+                # (which expect an 'EVENTS' table) do not raise KeyError.
+                u = item.get('unpacked_data_all_info', {})
+                if 'EVENTS' not in u:
+                    u['EVENTS'] = {
+                        'UTC': ['J', 's', []],
+                        'TIMESTAMP_REF': ['K', '', []],
+                        'TIMESTAMP_OFFSET': ['J', '', []],
+                        'CHANNEL': ['I', '', []],
+                        'ADC_VALUE': ['I', '', []],
+                    }
                 save_unpacked_data(
-                    item['unpacked_data_all_info'],
+                    u,
                     unpacked_output_path, output_filename,
                 )
                 record_processed_file(file_path, unpacker_processed_log)
@@ -752,6 +763,11 @@ class DataflowPipelineNew:
                 utc_all = np.concatenate([
                     events_dict[ch]['UTC'] for ch in detector.gagg_channels
                 ])
+                # If no events are present, skip metadata building for this file
+                if utc_all.size == 0:
+                    print(f"WARN: no events found in {item['file_path']}; skipping metadata_builder")
+                    continue
+
                 summary = metadata_agg.compute({'UTC': utc_all})
 
                 header = fits.Header()
