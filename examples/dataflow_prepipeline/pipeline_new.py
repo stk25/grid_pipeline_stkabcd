@@ -79,6 +79,9 @@ class PipelineConfig:
     def get_formatter_log(self) -> str:
         return os.path.join(self.output_path, 'log', 'processed_events.log')
 
+    def get_spectrum_formatter_log(self) -> str:
+        return os.path.join(self.output_path, 'log', 'processed_spectrum_events.log')
+
 
 # ============================================================================
 # Utility Functions (re-used from pipeline.py)
@@ -184,6 +187,14 @@ def save_evt_data(all_hdus, output_path, filename):
     os.makedirs(output_path, exist_ok=True)
     fits.HDUList(all_hdus).writeto(save_path, overwrite=True)
     print(f"  Saved EVT file: {save_path}")
+
+
+def save_spectrum_data(all_hdus, output_path, filename):
+    """Save formatted spectrum-mode data to a FITS file."""
+    save_path = os.path.join(output_path, filename)
+    os.makedirs(output_path, exist_ok=True)
+    fits.HDUList(all_hdus).writeto(save_path, overwrite=True)
+    print(f"  Saved SPEC file: {save_path}")
 
 
 def load_energy_edges() -> np.ndarray:
@@ -511,6 +522,201 @@ class DataflowPipelineNew:
         bridge_unpack_to_reconstruct = gp.ProcessNode(
             "bridge_unpack_to_reconstruct", bridge_unpack_to_reconstruct_func
         )
+
+        # ================================================================
+        # Stage 3S: Spectrum Formatter (14B only)
+        #   Uses detector.format_spectrum_data with Pattern APIs
+        # ================================================================
+
+        spectrum_processed_log = self.config.get_spectrum_formatter_log()
+        spec_t_ref = Time(T_REF_ISOT, format='isot', scale='utc')
+        spec_edges = load_energy_edges()
+
+        def bridge_unpack_to_spectrum_func(batch: gp.DataBatch) -> gp.DataBatch:
+            results = []
+            for item in batch.data:
+                results.append(
+                    {
+                        'file_path': item['file_path'],
+                        'unpacked_output_file': item['output_file'],
+                        'unpacked_file_path': os.path.join(
+                            output_path, 'unpacked_data', item['output_file']
+                        ),
+                    }
+                )
+            return gp.DataBatch(batch.id, results)
+
+        bridge_unpack_to_spectrum = gp.ProcessNode(
+            "bridge_unpack_to_spectrum", bridge_unpack_to_spectrum_func
+        )
+
+        def spectrum_reader_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Read SPECTRA extension from unpacked FITS files."""
+            results = []
+            for item in batch.data:
+                file_path = item['unpacked_file_path']
+                if detector.short_name != '14B':
+                    results.append({**item, 'skip': True})
+                    continue
+
+                with fits.open(file_path) as hdu_list:
+                    if 'SPECTRA' not in hdu_list:
+                        results.append({**item, 'skip': True})
+                        continue
+
+                    table = hdu_list['SPECTRA'].data
+                    long_spectra = np.asarray(table['LONG_SPECTRA'])
+                    short_spectra = np.asarray(table['SHORT_SPECTRA'])
+                    if short_spectra.ndim == 2 and short_spectra.shape[1] == 160:
+                        short_spectra = short_spectra.reshape(-1, 20, 8)
+
+                    unpacked_spectra = {
+                        'UTC': ['J', 's', np.asarray(table['UTC'])],
+                        'CHANNEL': ['I', '', np.asarray(table['CHANNEL'])],
+                        'LONG_SPECTRA': ['I', '', long_spectra],
+                        'SHORT_SPECTRA': ['I', '', short_spectra],
+                    }
+                    results.append({**item, 'skip': False, 'unpacked_spectra': unpacked_spectra})
+
+            return gp.DataBatch(batch.id, results)
+
+        spectrum_reader = gp.ProcessNode("spectrum_reader", spectrum_reader_func)
+
+        def spectrum_formatter_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Format 14B spectrum-mode data using detector pattern APIs."""
+            results = []
+            for item in batch.data:
+                if item.get('skip', False):
+                    results.append(item)
+                    continue
+
+                formatted = detector.format_spectrum_data(
+                    unpacked_spectra=item['unpacked_spectra'],
+                    energy_edges=spec_edges,
+                    t_ref_unix=spec_t_ref.unix,
+                )
+
+                summary = formatted['summary']
+                if summary['record_count'] > 0:
+                    isot_min = Time(summary['utc_min'], format='unix', scale='utc').isot
+                    isot_max = Time(summary['utc_max'], format='unix', scale='utc').isot
+                    filename_time = (
+                        isot_min[2:4] + isot_min[5:7] + isot_min[8:10]
+                        + isot_min[11:13] + isot_min[14:16]
+                        + '_'
+                        + isot_max[2:4] + isot_max[5:7] + isot_max[8:10]
+                        + isot_max[11:13] + isot_max[14:16]
+                    )
+                else:
+                    filename_time = 'empty'
+
+                output_file = f"{detector.short_name}_spec_{filename_time}_preliminary.fits"
+                results.append({
+                    **item,
+                    'skip': False,
+                    'spectrum_output_file': output_file,
+                    'formatted_spectrum': formatted,
+                })
+
+            return gp.DataBatch(batch.id, results)
+
+        spectrum_formatter = gp.ProcessNode(
+            "spectrum_formatter", spectrum_formatter_func
+        )
+
+        def spectrum_writer_func(batch: gp.DataBatch) -> gp.DataBatch:
+            """Write formatted 14B spectrum-mode FITS files."""
+            results = []
+            for item in batch.data:
+                if item.get('skip', False):
+                    results.append({
+                        'file_path': item['file_path'],
+                        'output_file': item['unpacked_output_file'],
+                    })
+                    continue
+
+                formatted = item['formatted_spectrum']
+                summary = formatted['summary']
+
+                header = fits.Header()
+                header['DATE'] = Time.now().isot
+                header['FILE_VER'] = 'PRELIMINARY'
+                header['MISSION'] = 'GRID'
+                header['CUBESAT'] = 'GRID-GROUND'
+                header['OBS_MODE'] = 'SPECTRUM'
+                header['DATE_REF'] = T_REF_ISOT
+                header['DATE_OBS'] = Time(
+                    summary['utc_min'], format='unix', scale='utc'
+                ).isot
+                header['DATE_END'] = Time(
+                    summary['utc_max'], format='unix', scale='utc'
+                ).isot
+
+                all_hdus = [fits.PrimaryHDU(header=header)]
+
+                eb = formatted['ebounds']
+                hdu_ebounds = fits.BinTableHDU.from_columns([
+                    fits.Column(name='Channel', format='I', array=eb['Channel']),
+                    fits.Column(name='E_MIN', format='D', unit='keV', array=eb['E_MIN']),
+                    fits.Column(name='E_MAX', format='D', unit='keV', array=eb['E_MAX']),
+                ], name='EBOUNDS', header=header)
+                all_hdus.append(hdu_ebounds)
+
+                start = np.array([summary['utc_min'] - spec_t_ref.unix], dtype=np.float64)
+                stop = np.array([summary['utc_max'] - spec_t_ref.unix], dtype=np.float64)
+                hdu_gti = fits.BinTableHDU.from_columns([
+                    fits.Column(name='START', format='D', unit='s', array=start),
+                    fits.Column(name='STOP', format='D', unit='s', array=stop),
+                ], name='GTI', header=header)
+                all_hdus.append(hdu_gti)
+
+                channel_rows = []
+                for ch in detector.gagg_channels:
+                    ch_data = formatted['per_channel'][ch]
+                    long_spec = np.asarray(ch_data['LONG_SPECTRA'], dtype=np.int32)
+                    short_spec = np.asarray(ch_data['SHORT_SPECTRA'], dtype=np.int32)
+                    if short_spec.size == 0:
+                        short_flat = np.zeros((0, 160), dtype=np.int32)
+                    else:
+                        short_flat = short_spec.reshape(short_spec.shape[0], 160)
+
+                    hdu_spec = fits.BinTableHDU.from_columns([
+                        fits.Column(name='TIME', format='D', unit='s', array=np.asarray(ch_data['TIME'], dtype=np.float64)),
+                        fits.Column(name='LONG_SPECTRA', format='82J', array=long_spec, dim='(82)'),
+                        fits.Column(name='SHORT_SPECTRA', format='160J', array=short_flat, dim='(8,20)'),
+                    ], name=f'SPECTRUM{ch}', header=header)
+                    all_hdus.append(hdu_spec)
+
+                    channel_rows.append((
+                        ch,
+                        ch_data['RECORD_COUNT'],
+                        ch_data['LONG_TOTAL'],
+                        ch_data['SHORT_TOTAL'],
+                    ))
+
+                summary_arr = np.asarray(channel_rows, dtype=np.int32)
+                hdu_summary = fits.BinTableHDU.from_columns([
+                    fits.Column(name='CHANNEL', format='I', array=summary_arr[:, 0]),
+                    fits.Column(name='N_RECORDS', format='J', array=summary_arr[:, 1]),
+                    fits.Column(name='LONG_TOTAL', format='J', array=summary_arr[:, 2]),
+                    fits.Column(name='SHORT_TOTAL', format='J', array=summary_arr[:, 3]),
+                ], name='SPECTRUM_SUMMARY', header=header)
+                all_hdus.append(hdu_summary)
+
+                spec_output_path = os.path.join(output_path, 'spec_files')
+                save_spectrum_data(
+                    all_hdus, spec_output_path, item['spectrum_output_file']
+                )
+                record_processed_file(item['file_path'], spectrum_processed_log)
+                results.append({
+                    'file_path': item['file_path'],
+                    'output_file': item['unpacked_output_file'],
+                    'spectrum_output_file': item['spectrum_output_file'],
+                })
+
+            return gp.DataBatch(batch.id, results)
+
+        spectrum_writer = gp.ProcessNode("spectrum_writer", spectrum_writer_func)
 
         # ================================================================
         # Stage 3: Event Reconstructor
@@ -942,6 +1148,9 @@ class DataflowPipelineNew:
             # Stage 2
             packet_reader, event_unpacker, spec_unpacker,
             hk_unpacker, unpacked_data_saver,
+            # Spectrum branch (14B)
+            bridge_unpack_to_spectrum, spectrum_reader,
+            spectrum_formatter, spectrum_writer,
             # Bridge 2
             bridge_unpack_to_reconstruct,
             # Stage 3
@@ -973,8 +1182,13 @@ class DataflowPipelineNew:
             ("event_unpacker", "spec_unpacker"),
             ("spec_unpacker", "hk_unpacker"),
             ("hk_unpacker", "unpacked_data_saver"),
+            # Spectrum branch (from unpacked data)
+            ("unpacked_data_saver", "bridge_unpack_to_spectrum"),
+            ("bridge_unpack_to_spectrum", "spectrum_reader"),
+            ("spectrum_reader", "spectrum_formatter"),
+            ("spectrum_formatter", "spectrum_writer"),
             # Bridge 2
-            ("unpacked_data_saver", "bridge_unpack_to_reconstruct"),
+            ("spectrum_writer", "bridge_unpack_to_reconstruct"),
             # Stage 3
             ("bridge_unpack_to_reconstruct", "ec_coef_loader"),
             ("ec_coef_loader", "event_data_reader"),

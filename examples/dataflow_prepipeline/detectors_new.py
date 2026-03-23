@@ -25,6 +25,9 @@ from pattern_api import (
     Calibrator,
     BulkIO,
     ElementWise,
+    Aggregate,
+    GroupBy,
+    LookupTable,
 )
 
 # Re-use the low-level CRC / checksum helpers from the original module.
@@ -890,3 +893,123 @@ class GRID14BDetectorNew:
             energies[valid] = adc_calibrated[valid]
             return energies
         return self.energy_calibrator.calibrate(adc_calibrated, channels)
+
+    # ================================================================
+    # Stage 4S - Spectrum-Mode Formatting (14B)
+    # ================================================================
+
+    def format_spectrum_data(
+        self,
+        unpacked_spectra: dict,
+        energy_edges: np.ndarray,
+        t_ref_unix: float,
+    ) -> dict:
+        """Format unpacked SPECTRA records for FITS writing.
+
+        The transformation is expressed with pattern APIs so the caller can
+        reuse the same abstraction style as the TTE formatter branch.
+        """
+
+        def _field_array(name: str, dtype=None):
+            info = unpacked_spectra.get(name)
+            if not info or len(info) < 3:
+                return np.array([], dtype=dtype)
+            arr = np.asarray(info[2])
+            if dtype is not None:
+                return arr.astype(dtype, copy=False)
+            return arr
+
+        utc = _field_array('UTC', np.float64)
+        channel = _field_array('CHANNEL', np.int16)
+        long_spectra = _field_array('LONG_SPECTRA', np.int32)
+        short_spectra = _field_array('SHORT_SPECTRA', np.int32)
+
+        n_rows = len(utc)
+        if long_spectra.size == 0:
+            long_spectra = np.zeros((n_rows, 82), dtype=np.int32)
+        elif long_spectra.ndim == 1:
+            long_spectra = long_spectra.reshape(n_rows, 82)
+
+        if short_spectra.size == 0:
+            short_spectra = np.zeros((n_rows, 20, 8), dtype=np.int32)
+        elif short_spectra.ndim == 2:
+            short_spectra = short_spectra.reshape(n_rows, 20, 8)
+
+        data = {
+            'UTC': utc,
+            'CHANNEL': channel,
+            'LONG_SPECTRA': long_spectra,
+            'SHORT_SPECTRA': short_spectra,
+        }
+
+        time_offset_op = ElementWise(
+            func=lambda utc_arr: utc_arr - t_ref_unix,
+            input_fields=['UTC'],
+            output_field='TIME',
+        )
+        time_offset_op.apply(data)
+
+        grouper = GroupBy(key_field='CHANNEL', key_values=self.gagg_channels)
+        grouped = grouper.partition(data)
+
+        summary_agg = Aggregate(reducers={
+            'utc_min': ('UTC', 'min'),
+            'utc_max': ('UTC', 'max'),
+            'record_count': ('UTC', 'count'),
+        })
+
+        if n_rows == 0:
+            summary = {
+                'utc_min': float(t_ref_unix),
+                'utc_max': float(t_ref_unix),
+                'record_count': 0,
+            }
+        else:
+            summary = summary_agg.compute({'UTC': utc})
+
+        total_counts_agg = Aggregate(reducers={
+            'long_total': ('LONG_SPECTRA', 'sum'),
+            'short_total': ('SHORT_SPECTRA', 'sum'),
+            'record_count': ('TIME', 'count'),
+        })
+
+        per_channel = {}
+        for ch in self.gagg_channels:
+            ch_data = grouped.get(ch, None)
+            if ch_data is None or len(ch_data['TIME']) == 0:
+                per_channel[ch] = {
+                    'TIME': np.array([], dtype=np.float64),
+                    'LONG_SPECTRA': np.zeros((0, 82), dtype=np.int32),
+                    'SHORT_SPECTRA': np.zeros((0, 20, 8), dtype=np.int32),
+                    'LONG_TOTAL': 0,
+                    'SHORT_TOTAL': 0,
+                    'RECORD_COUNT': 0,
+                }
+                continue
+
+            ch_summary = total_counts_agg.compute({
+                'LONG_SPECTRA': ch_data['LONG_SPECTRA'],
+                'SHORT_SPECTRA': ch_data['SHORT_SPECTRA'],
+                'TIME': ch_data['TIME'],
+            })
+            per_channel[ch] = {
+                'TIME': np.asarray(ch_data['TIME'], dtype=np.float64),
+                'LONG_SPECTRA': np.asarray(ch_data['LONG_SPECTRA'], dtype=np.int32),
+                'SHORT_SPECTRA': np.asarray(ch_data['SHORT_SPECTRA'], dtype=np.int32),
+                'LONG_TOTAL': int(ch_summary['long_total']),
+                'SHORT_TOTAL': int(ch_summary['short_total']),
+                'RECORD_COUNT': int(ch_summary['record_count']),
+            }
+
+        ebounds_table = LookupTable(table=energy_edges, method='edges')
+        ebounds = ebounds_table.lookup()
+
+        return {
+            'summary': {
+                'utc_min': float(summary['utc_min']),
+                'utc_max': float(summary['utc_max']),
+                'record_count': int(summary['record_count']),
+            },
+            'per_channel': per_channel,
+            'ebounds': ebounds,
+        }
