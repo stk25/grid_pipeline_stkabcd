@@ -219,6 +219,23 @@ connected by bridge nodes that pass file paths between stages. This serves
 as a foundation for future I/O optimizations that will pass data directly
 in memory between stages.
 
+### 14B Quicklook Visualization
+
+Use the quicklook helper to perform visual QA for 14B outputs. It scans
+`unpacked_data/*.fits` and generates:
+
+- Housekeeping trends: temperature, bias voltage, leakage current.
+- Timing diagnostics: hough-like fit, inlier/outlier scatter, residual plots.
+- Spectrum checks: long-spectrum shape, time trend, long-vs-short totals.
+
+Run:
+
+```bash
+python quicklook_14b.py --output-root "./output" --save-dir "./output/quicklook_14b"
+```
+
+Output files include `report.html`, `summary.txt`, and PNG figures.
+
 **Output files:**
 - `{short_name}_pac_*.fits` — Extracted packets (output directory)
 - `unpacked_data/{short_name}_unp_*.fits` — Unpacked structured data
