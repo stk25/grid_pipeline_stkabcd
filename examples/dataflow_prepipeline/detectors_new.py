@@ -777,7 +777,10 @@ class GRID14BDetectorNew:
         adc_value = decoded['ADC_MAX'].astype(np.int32) - decoded['ADC_BASE'].astype(np.int32)
         return {
             'UTC':              ['J', 's',  decoded['UTC']],
+            'PPS_COUNT':        ['J', '',   decoded['PPS_COUNT']],
             'TIMESTAMP_REF':    ['K', 'us', decoded['TIMESTAMP_FOR_PPS']],
+            'TIMESTAMP_PACKET': ['K', 'us', decoded['TIMESTAMP_PACKET']],
+            'EVENT_TIMESTAMP':  ['J', 'us', decoded['EVENT_TIMESTAMP']],
             'TIMESTAMP_OFFSET': ['J', 'us', decoded['EVENT_TIMESTAMP']],
             'CHANNEL':          ['I', '',   decoded['CHANNEL']],
             'ADC_VALUE':        ['I', '',   adc_value],

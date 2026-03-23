@@ -560,7 +560,8 @@ class PacketDecoder:
                 - ``transform`` (callable, optional) – post-decode transform
                 - ``event_offset`` (int) – start byte of event block
                 - ``event_stride`` (int) – bytes between events
-                - ``event_count`` (int) – number of events per packet
+                                - ``event_count`` (int|str) – number of events per packet;
+                                    can reference a decoded header field name
                 - ``fits_format`` (str, optional) – FITS column format code
                 - ``fits_unit`` (str, optional) – FITS column unit
         """
@@ -572,20 +573,37 @@ class PacketDecoder:
         if n_pkts == 0:
             return self._empty_result()
 
-        # Determine packet size from first packet
-        pkt_size = len(packets[0])
-
         # Stack all packets into a 2-D uint8 array
         all_data = np.array(
             [np.frombuffer(pkt, dtype=np.uint8) for pkt in packets]
         )  # shape: (n_pkts, pkt_size)
 
-        # Determine if there are event-scope fields
-        event_count = None
-        for spec in self.field_spec:
-            if spec.get('scope') == 'event':
-                event_count = spec['event_count']
-                break
+        # Resolve packet-level event counts if event-scope fields exist.
+        event_counts = None
+        first_event_spec = next(
+            (spec for spec in self.field_spec if spec.get('scope') == 'event'),
+            None,
+        )
+        if first_event_spec is not None:
+            event_count_spec = first_event_spec['event_count']
+            if isinstance(event_count_spec, str):
+                count_field = next(
+                    (s for s in self.field_spec if s['name'] == event_count_spec and s.get('scope', 'header') != 'event'),
+                    None,
+                )
+                if count_field is None:
+                    raise ValueError(f"event_count references unknown header field: {event_count_spec}")
+                count_values = _read_scalar_be(
+                    all_data,
+                    count_field['offset'],
+                    count_field.get('dtype', 'uint8'),
+                )
+                if count_field.get('transform') is not None:
+                    count_values = count_field['transform'](count_values)
+                event_counts = np.asarray(count_values, dtype=np.int64)
+            else:
+                event_counts = np.full(n_pkts, int(event_count_spec), dtype=np.int64)
+            event_counts = np.maximum(event_counts, 0)
 
         result: Dict[str, np.ndarray] = {}
 
@@ -598,16 +616,12 @@ class PacketDecoder:
             transform = spec.get('transform')
 
             if scope == 'event':
-                # Read repeated sub-structure fields
-                ev_offset = spec['event_offset']
-                ev_stride = spec['event_stride']
-                ev_count = spec['event_count']
-                offsets = ev_offset + ev_stride * np.arange(ev_count) + offset
-                values = _read_array_be(all_data, offsets, dtype)
-                # shape: (n_pkts, ev_count)
+                if event_counts is None:
+                    raise ValueError(f"event field {name} requires event_count")
+                values = _decode_event_field(all_data, spec, event_counts)
                 if transform is not None:
                     values = transform(values)
-                result[name] = values.ravel()
+                result[name] = values
 
             elif repeat > 1:
                 # Read consecutive elements (e.g., spectra)
@@ -628,9 +642,9 @@ class PacketDecoder:
                 # shape: (n_pkts,)
                 if transform is not None:
                     values = transform(values)
-                if event_count is not None:
-                    # Broadcast header to all events
-                    values = np.repeat(values, event_count)
+                if event_counts is not None:
+                    # Broadcast packet headers to per-event rows.
+                    values = np.repeat(values, event_counts)
                 result[name] = values
 
         return result
@@ -730,6 +744,31 @@ def _read_array_be(all_data: np.ndarray, offsets: np.ndarray, dtype: str) -> np.
         return result
 
     raise ValueError(f"Unsupported array dtype: {dtype}")
+
+
+def _decode_event_field(
+    all_data: np.ndarray,
+    spec: dict,
+    event_counts: np.ndarray,
+) -> np.ndarray:
+    """Decode one event-scope field supporting variable events per packet."""
+    ev_offset = int(spec['event_offset'])
+    ev_stride = int(spec['event_stride'])
+    offset = int(spec['offset'])
+    dtype = spec.get('dtype', 'uint8')
+
+    chunks: List[np.ndarray] = []
+    for pkt_idx, ev_count in enumerate(event_counts.astype(np.int64)):
+        if ev_count <= 0:
+            continue
+        offsets = ev_offset + ev_stride * np.arange(int(ev_count), dtype=np.int64) + offset
+        packet_data = all_data[pkt_idx:pkt_idx + 1, :]
+        values = _read_array_be(packet_data, offsets, dtype).ravel()
+        chunks.append(values)
+
+    if not chunks:
+        return np.array([], dtype=_dtype_to_numpy(dtype))
+    return np.concatenate(chunks)
 
 
 class Calibrator:

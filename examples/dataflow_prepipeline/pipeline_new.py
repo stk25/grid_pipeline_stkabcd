@@ -39,6 +39,7 @@ except ImportError:
 
 from detectors_new import GRID11BDetectorNew
 from detectors_new import GRID14BDetectorNew
+from time_model import create_time_model
 from pattern_api import (
     BulkIO,
     ElementWise,
@@ -724,12 +725,9 @@ class DataflowPipelineNew:
         # ================================================================
 
         reconstructor_processed_log = self.config.get_reconstructor_log()
-
-        # ElementWise: utc_accurate = utc + timestamp_offset / crystal_freq
-        utc_refine_op = ElementWise(
-            func=lambda utc, ts_off: utc + ts_off / CRYSTAL_FREQ,
-            input_fields=['utcs', 'timestamp_offsets'],
-            output_field='utc_accurate',
+        time_model = create_time_model(
+            self.config.detector_type,
+            default_crystal_freq=CRYSTAL_FREQ,
         )
 
         # GroupBy: partition events by channel
@@ -755,11 +753,21 @@ class DataflowPipelineNew:
                 file_path = item
                 with fits.open(file_path) as hdu_list:
                     events_hdu = hdu_list['EVENTS']
+                    columns = set(events_hdu.columns.names)
+
+                    def _optional_col(name: str):
+                        if name in columns:
+                            return np.array(events_hdu.data[name])
+                        return np.array([])
+
                     results.append({
                         'file_path': file_path,
                         'utcs': np.array(events_hdu.data['UTC']),
                         'timestamp_refs': np.array(events_hdu.data['TIMESTAMP_REF']),
                         'timestamp_offsets': np.array(events_hdu.data['TIMESTAMP_OFFSET']),
+                        'pps_counts': _optional_col('PPS_COUNT'),
+                        'timestamp_packets': _optional_col('TIMESTAMP_PACKET'),
+                        'event_timestamps': _optional_col('EVENT_TIMESTAMP'),
                         'channels': np.array(events_hdu.data['CHANNEL']),
                         'adc_values': np.array(events_hdu.data['ADC_VALUE']),
                     })
@@ -770,13 +778,15 @@ class DataflowPipelineNew:
         )
 
         def utc_refiner_func(batch: gp.DataBatch) -> gp.DataBatch:
-            """Refine UTC timestamps using ElementWise."""
+            """Refine UTC timestamps via detector-specific time model."""
             results = []
             for item in batch.data:
-                utc_refine_op.apply(item)
+                time_result = time_model.reconstruct(item)
                 results.append({
                     'file_path': item['file_path'],
-                    'utc_accurate': item['utc_accurate'],
+                    'utc_accurate': time_result.utc_accurate,
+                    'time_model': time_result.model_name,
+                    'time_diagnostics': time_result.diagnostics,
                     'channels': item['channels'],
                     'adc_values': item['adc_values'],
                 })
