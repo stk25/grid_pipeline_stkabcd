@@ -36,40 +36,66 @@ from detectors import crc16_xmodem_nd, checksum_11b
 # ============================================================================
 
 class GRID11BDetectorNew:
+    #声明式 API 配置：这意味着开发者不需要编写大量的命令式代码（如大量的 if-else 或循环逻辑来解析数据），
+    # 而是通过定义规则、结构或模式来告诉程序如何工作。
+    #Frame parsing（帧解析）：处理数据帧的结构。
+    #Packet decoding（数据包解码）：将数据包中的二进制或特定格式数据转换为可读信息。
+    #Calibration operations（校准操作）：处理传感器或数据的校准逻辑。
+    #API做法：定义一个结构体或字典，描述“数据包长什么样”、“哪个字节代表什么”。底层的解析引擎会根据这个描述自动完成解析工作。
+    #API 规范：必须严格遵循所使用的 Pattern API 的定义格式，否则解析会失败。
     """GRID-11B Detector re-implemented with pattern APIs.
 
     All frame parsing, packet decoding, and calibration operations are
     expressed through declarative API configurations.
     """
-
+    #设计原理：声明式API配置
+    #代码采用规则、命名、结构来完成，只是表明了要做什么：即描述了数据处理的流程
+    #将做什么和怎么做分离，框架会自动选择最优执行方式（如：向量化、并行化、GPU加速）
     def __init__(self):
+        #初始化__init__定义了这个探测器类的基本属性
+        #有点像C的构造函数，这样做有效的限定就可以实现边界修改
         self.detector_name = 'GRID-11B'
         self.short_name = '11B'
-        self.source_pattern = 'JL1PT02A03_*'
-        self.gagg_channels = [0, 1, 2]
-        self.output_path = './output'
+        self.source_pattern = 'JL1PT02A03_*'#任何以 JL1PT02A03_ 开头的文件或目录
+        #数据定位：source_pattern 结合通配符，用于自动定位特定格式的原始数据文件。
+        #在 Detector 基类中，source_pattern 会与 source_dir 和 short_name 拼接成完整的文件路径模式
+        self.gagg_channels = [0, 1, 2]#数据分流：gagg_channels 可能用于指定从数据流中提取哪几个通道的数据进行分析。
+        #探测器需要处理的有效通道编号，不是所有通道编号的数据都需要被处理。
+        self.output_path = './output'#./表示是当前目录下，
 
         # ── Protocol Parsers (Stage 1) ──────────────────────────────────
-
-        # LVDS parser
+        #提取数据包
+        # LVDS parser处理底层高速差分信号数据的工具或模块
+        #这段代码实例化一个ProtocolParser，这个地方是类的组合，是API代码里的另一类
+        #why：基于二进制通信协议的严格规范和数据完整性
         self.lvds_parser = ProtocolParser(
+            #why连续字节流中定位数据边界，
+            #why帧头和帧尾是难以出现的魔术字，极难连续出现
             frame_pattern=b'\xeb\x90\x57\x16.{2040}\x10\xbd\x59\xbf',
+            #why快速校验，一有帧头，跳到结尾看有无帧尾，快速
+            #why预先约定大小，便于提高速度
             frame_size=2048,
+            #whyLvds帧的长度固定，但是有效载荷是变化，对长度和计算规范限定
             header_spec={
                 'data_length': {
                     'offset': 4, 'size': 2, 'endian': 'big',
                     'transform': lambda v: v + 1,
                 },
             },
+            #why数据传输可能会有误，进行比对，规定范围和方式
             checksum={
                 'func': checksum_11b,
                 'data_range': (4, 2042),
                 'stored_offset': 2042,
                 'stored_size': 2,
             },
+            #why解析前去除明显无效信息
+            #过滤规则，定义了哪些数据帧应该被忽略，这里忽略了长度小于4或大于2036的数据帧
             filters=[
                 lambda h: 4 < h['data_length'] <= 2036,
             ],
+            # why找纯数据
+            #开始是固定，结束是动态计算，去掉帧头和帧尾和校验
             payload_range=(
                 10,
                 lambda h: 6 + h['data_length'],
@@ -77,9 +103,14 @@ class GRID11BDetectorNew:
         )
 
         # Application-layer parser (variable-length)
+        #应用层解析器（可变长度）
+        #why应用层协议中数据包长度不固定！
         self.app_parser = ProtocolParser(
+            #why长度不定，只匹配开头
             frame_pattern=b'\x47\x52\x49\x44.{14}',
+            #why长度不定
             frame_size=None,
+            #why难凭空找到只是数据长度和类型的地方
             header_spec={
                 'data_length': {'offset': 14, 'size': 4, 'endian': 'big'},
                 'frame_type':  {'offset': 12, 'size': 1, 'endian': 'big'},
@@ -87,9 +118,14 @@ class GRID11BDetectorNew:
         )
 
         # TTE (event) parser
+        #处理事件数据帧，包含时间戳和UTC时间，并进行CRC校验。
+        #why像是tte和spec和hk三个在应用层数据帧是混合的，要识别分离
+        #tte和spec用frame_pattern魔术字匹配上，长度固定直接{520}方便了
         self.tte_parser = ProtocolParser(
             frame_pattern=b'\x1c\x1c\x22\x88.{520}\xcc\x11\x88\x22',
             frame_size=528,
+            #why时间重建key，同步和验证，三个都有
+            #whyTimestamp more precise
             header_spec={
                 'utc':       {'offset': 4,  'size': 4, 'endian': 'big'},
                 'timestamp': {'offset': 28, 'size': 4, 'endian': 'big'},
@@ -104,6 +140,7 @@ class GRID11BDetectorNew:
         )
 
         # Spectra parser
+        #处理光谱数据帧，结构与TTE类似，用于提取能谱数据。
         self.spec_parser = ProtocolParser(
             frame_pattern=(
                 re.escape(bytes([0x3f, 0x3f, 0x44, 0xcc]))
@@ -111,29 +148,37 @@ class GRID11BDetectorNew:
                 + re.escape(bytes([0x33, 0xff, 0xcc, 0x44]))
             ),
             frame_size=528,
+            #why时间重建key，同步和验证，三个都有
+            #whyTimestamp more precise
             header_spec={
                 'utc':       {'offset': 4,  'size': 4, 'endian': 'big'},
                 'timestamp': {'offset': 28, 'size': 4, 'endian': 'big'},
             },
+            #why防错校验
             crc={
                 'func': crc16_xmodem_nd,
                 'data_range': (0, 522),
                 'stored_offset': 522,
                 'stored_size': 2,
             },
+            #why过滤时间信息不对的数据
             filters=[lambda h: h['utc'] != 0],
         )
 
         # Housekeeping parser
+        #处理工程遥测数据，包含温度、电压、电流等状态信息
+        #why比较简单，找到帧头读183数据ok
         self.hk_parser = ProtocolParser(
             frame_pattern=(
                 re.escape(bytes([0x1a, 0x2b, 0x3c, 0x4d]))
                 + b'.{183}'
             ),
             frame_size=187,
+            #why时间重建key，同步和验证，三个都有
             header_spec={
                 'utc': {'offset': 4, 'size': 4, 'endian': 'big'},
             },
+            #why防错校验
             crc={
                 'func': crc16_xmodem_nd,
                 'data_range': (0, 185),
@@ -146,14 +191,22 @@ class GRID11BDetectorNew:
         )
 
         # ── Packet Decoders (Stage 2) ───────────────────────────────────
-
+        #包的解码器，把上面重重解码的三个类型二进制数据包解码为规范化的数据字段
+        #why二进制01是采集的结果而非科学家直接能看懂的数据
+        #why声明式描述数据符合API处理思想，高效、可维护
+        #声明式字段规范（field_spec），精确描述了二进制数据包布局
+        #whyComlex同时有一个公共包和41个事件，每个事件都有时间偏移、ADC峰值、基线值
+        #event_decoder: 将原始事件数据包解码为具体的字段，如UTC时间、通道号、ADC最大值等。
+        # 它处理的是重复事件结构（一个包里包含41个事件）。
         self.event_decoder = PacketDecoder(field_spec=[
+            #why避免重复，开头的公共包里提取出header信息每个事件都有的
             {'name': 'UTC',              'offset': 4,  'dtype': 'uint32_be',
              'scope': 'header'},
             {'name': 'TIMESTAMP_REF',    'offset': 12, 'dtype': 'uint64_be',
              'scope': 'header'},
             {'name': 'CHANNEL',          'offset': 20, 'dtype': 'uint16_be',
              'scope': 'header'},
+             #why找每个事件老三样，位置是等差数列，基线值直接还原
             {'name': 'TIMESTAMP_OFFSET', 'offset': 0,  'dtype': 'uint32_be',
              'scope': 'event', 'event_offset': 28, 'event_stride': 12,
              'event_count': 41},
@@ -165,7 +218,8 @@ class GRID11BDetectorNew:
              'event_count': 41,
              'transform': lambda v: np.round(v.astype(np.float64) / 4.0).astype(np.int32)},
         ])
-
+        #spec_decoder: 解码光谱数据，提取长谱和短谱数据。
+        #WHY能谱数据原是连续计数，这里依据规律反复提取并变成二维矩阵，便于管理
         self.spec_decoder = PacketDecoder(field_spec=[
             {'name': 'UTC',              'offset': 4,  'dtype': 'uint32_be'},
             {'name': 'TIMESTAMP_REF',    'offset': 12, 'dtype': 'uint64_be'},
@@ -176,7 +230,9 @@ class GRID11BDetectorNew:
             {'name': 'SHORT_SPECTRA',    'offset': 202, 'dtype': 'uint16_be',
              'repeat': 160, 'reshape': (20, 8)},
         ])
-
+        #hk_decoder：解码光谱数据，提取长谱和短谱数据
+        #WHYhk数据含大量的不同传感器读数，要精确映射，且是一个紧凑的二进制块
+        #声明式映射
         self.hk_decoder = PacketDecoder(field_spec=[
             {'name': 'UTC',        'offset': 4,   'dtype': 'uint32_be'},
             {'name': 'SIPM_TEMP0', 'offset': 86,  'dtype': 'int16_be'},
@@ -204,26 +260,35 @@ class GRID11BDetectorNew:
         ])
 
         # ── Calibrators (Stage 3) ──────────────────────────────────────
-
+        #两个校准ADC和能量
+        #WHY数据的校准和解析由这样的声明式API实现，灵活可维护的数据转换
+        #校准器 adc_calibrator:对ADC数据初步处理
+        #WHY三通道的无效（无效原因未知）这里就标定好了
         self.adc_calibrator = Calibrator(
+            #特殊的校准函数
             func='identity_with_mask',
             coefficients={0: 'passthrough', 1: 'passthrough',
                           2: 'passthrough', 3: 'nan'},
+            #WHY自动调用合适的通道              
             channel_field='CHANNEL',
         )
 
         # Energy calibrator is configured after ec_coef loading
+        #用于将ADC值转换为物理能量值（初始化为None，后续加载系数）。
+        #WHY能量校准依赖外部系数，不是能一上来就决定好的
         self.energy_calibrator = None
 
     # ================================================================
-    # Stage 1 — Packet Extraction
+    # Stage 1 — Packet Extraction #这里是第一个阶段 提取数据包
     # ================================================================
 
+    #读取原始文件 使用lvds_parser解析lvds数据，有效提取载荷
     def find_and_unpack_lvds_packets(self, data_lvds: bytes) -> bytes:
         """Parse and validate LVDS frames using ``ProtocolParser``."""
         results = self.lvds_parser.parse(data_lvds)
         return b''.join(r['payload'] for r in results)
 
+        #进一步解析应用层数据帧，根据帧类型（frame_type）将数据分为工程数据（hk）和科学数据（sci）。这里还进行了额外的尾部和校验和验证。
     def find_and_unpack_app_packets(self, data_app: bytes) -> dict:
         """Parse application-layer frames using ``ProtocolParser``."""
         hk_data = []
@@ -263,6 +328,9 @@ class GRID11BDetectorNew:
 
         return {'hk': b''.join(hk_data), 'sci': b''.join(sci_data)}
 
+    #find_and_classify_tte_frames, find_and_classify_spec_frames, find_and_handle_hk_frames:
+    # 这三个方法分别从科学数据和工程数据流中，使用对应的解析器（tte_parser, spec_parser, hk_parser）
+    # 提取出具体的帧数据，并分类存储。
     def find_and_classify_tte_frames(self, data_sci: bytes, valid_frame_data: dict):
         """Find and classify TTE frames using ``ProtocolParser``."""
         results = self.tte_parser.parse_batch(data_sci)
@@ -301,6 +369,8 @@ class GRID11BDetectorNew:
         packets = [r['frame'] for r in results]
         valid_frame_data['HOUSEKEEPING'] = [utcs, [], packets, 187]
 
+    #这是第一阶段的入口函数，串联了上面所有步骤，将原始的文件作为输入，
+    #经过处理后输出分类后的有效帧数据。
     def extract_packets(self, filename: str) -> dict:
         """Full extraction pipeline using pattern APIs."""
         raw_data = BulkIO.read(filename, fmt='binary')
@@ -313,9 +383,10 @@ class GRID11BDetectorNew:
         return valid_frame_data
 
     # ================================================================
-    # Stage 2 — Packet Decoding
+    # Stage 2 — Packet Decoding  第二阶段：解码数据包
     # ================================================================
 
+    #这个函数是在根据包的类型调用对应的内部解码的方法
     def unpack_packets(self, packet_type: str, raw_packets) -> dict:
         """Decode raw packets using ``PacketDecoder``.
 
@@ -331,6 +402,7 @@ class GRID11BDetectorNew:
         else:
             raise ValueError(f"Unknown packet type: {packet_type}")
 
+    #根据event_decoder解码事件的数据，计算衍生字段ADC_VALUE（ADC最大值减去基线值）
     def _unpack_events(self, raw_packets) -> dict:
         decoded = self.event_decoder.decode(raw_packets)
         # Compute derived field: ADC_VALUE = ADC_MAX - ADC_BASE
@@ -343,6 +415,7 @@ class GRID11BDetectorNew:
             'ADC_VALUE':        ['I', '',   adc_value],
         }
 
+    #根据spec_decoder解码光谱数据
     def _unpack_spectra(self, raw_packets) -> dict:
         decoded = self.spec_decoder.decode(raw_packets)
         return {
@@ -354,6 +427,7 @@ class GRID11BDetectorNew:
             'SHORT_SPECTRA':    ['I', '',   decoded['SHORT_SPECTRA']],
         }
 
+    #根据hk_decoder解码housekeeping数据，解码工程参数，并未每个字段指定单位
     def _unpack_hk(self, raw_packets) -> dict:
         decoded = self.hk_decoder.decode(raw_packets)
         return {
@@ -383,9 +457,12 @@ class GRID11BDetectorNew:
         }
 
     # ================================================================
-    # Stage 3 — Calibration
+    # Stage 3 — Calibration 第三阶段是：校准数据
     # ================================================================
+    #这一部分就把解码后的原始数据值（如ADC值）转换为最终物理量（如能量值kev）
 
+    #从外部JSON文件中加载能量校准系数（分低能段和高能段），并配置energy_calibrator
+    #使用piecewise_polynomial（分段多项式函数校准）函数进行校准
     def read_ec_coef(self, ec_coef_dir=None):
         """Load energy calibration coefficients using ``BulkIO``."""
         if ec_coef_dir is None:
@@ -417,6 +494,7 @@ class GRID11BDetectorNew:
             channel_field='CHANNEL',
         )
 
+    #calibrate_adc/calibrate_adc_vectorized对ADC值进行校准，如果通道为3则返回NaN，否则返回校准后的值
     def calibrate_adc(self, adc_value, channel):
         """Single-value ADC calibration."""
         return np.nan if channel == 3 else float(adc_value)
@@ -425,6 +503,8 @@ class GRID11BDetectorNew:
         """Vectorized ADC calibration using ``Calibrator``."""
         return self.adc_calibrator.calibrate(adc_values, channels)
 
+    #将校准后的ADC值转换成物理能量值，如果能量校准器为空则直接返回adc_calibrated，否则使用adc_to_energy_vectorized进行转换
+    #adc_to_energy/adc_to_energy_vectorized
     def adc_to_energy(self, adc_calibrated, channel):
         """Single-value ADC-to-energy conversion."""
         if channel == 3:
@@ -1109,3 +1189,31 @@ class GRID09DetectorNew:
         if self.energy_calibrator is None:
             return np.asarray(adc_calibrated, dtype=np.float64)
         return self.energy_calibrator.calibrate(adc_calibrated, channels)
+    
+
+if __name__ == '__main__':
+    # 测试代码
+    print("Testing GRID11BDetectorNew...")
+    # 实例化探测器类
+    #detector = GRID11BDetectorNew()
+    
+    # 打印初始化信息，验证 __init__ 是否正常
+    #print(f"Detector Name: {detector.detector_name}")
+    #print(f"Short Name: {detector.short_name}")
+    
+    # 测试 LVDS 解析器的配置是否加载成功
+    #print(f"LVDS Parser Frame Size: {detector.lvds_parser.frame_size}")
+    
+    # 测试能量校准器加载
+    # 注意：请确保当前目录下存在 'grid_pre_pipline/docs/温度偏压标定数据/03B' 目录
+    # 或者您可以修改 read_ec_coef 方法中的路径
+    # try:
+    #     detector.read_ec_coef()
+    #     print("Energy coefficients loaded successfully.")
+    #     print(f"Energy calibrator type: {type(detector.energy_calibrator)}")
+    # except Exception as e:
+    #     print(f"Failed to load energy coefficients: {e}")
+
+    print("Test finished.")
+
+

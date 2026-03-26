@@ -432,5 +432,8 @@ HOUSEKEEPING表：1,699行
 数据包长度修正：将EVENTS数据包长度从512字节修正为510字节，解决了reshape错误
 GRID-09特殊处理：在pipeline中为GRID-09添加了特殊处理逻辑，跳过LVDS和应用层解析
 空列表处理：修复了HOUSEKEEPING数据包中timestamps为空列表时的处理问题
-现在GRID-09的特征量数据包处理流程已经完全打通，可以从原始二进制数据文件解析、提取数据并输出到FITS文件，所有输出文件都保存在output文件夹中。
+现在GRID-09的特征量数据包处理流程已经完全打通，可以从原始二进制数据文件解析、提取数据并输出到FITS文件，所有输出文件都保存在output文件夹中。git push origin <your-branch-name>
+
+2026/3/21/17/47/update：
+高通量模式解析和输出
 
